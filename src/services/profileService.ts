@@ -7,7 +7,10 @@ import { toPlayerProfile } from "./authService.js";
 
 export async function getProfile(playerId: string): Promise<PlayerProfile> {
   const player = await db.query.players.findFirst({
-    where: eq(players.playerId, playerId),
+    where: {
+      playerId
+    }
+
   });
   if (!player) {
     throw notFound("Player profile was not found.");

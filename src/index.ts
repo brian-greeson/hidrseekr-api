@@ -1,8 +1,8 @@
 import { createServer } from "node:http";
 import { createApp } from "./app.js";
 import { config } from "./config.js";
-import { attachRealtimeServer } from "./realtime/realtimeServer.js";
-import { startScheduler } from "./services/scheduler.js";
+// import { attachRealtimeServer } from "./realtime/realtimeServer.js";
+// import { startScheduler } from "./services/scheduler.js";
 
 const app = createApp();
 const server = createServer(app);

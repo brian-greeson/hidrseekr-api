@@ -9,8 +9,8 @@ image: hidrseekr-api
 servers:
   web:
     - angrytuna.asuscomm.com
-  options:
-    add-host: host.docker.internal:host-gateway
+  # options:
+  #   add-host: host.docker.internal:host-gateway
   # job:
   #   hosts:
   #     - 192.168.0.1
