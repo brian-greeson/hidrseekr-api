@@ -5,7 +5,7 @@ export function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.use(express.json({ limit: "256kb", type: "application/json" }));
-  app.get("/healthz", (req, res) => {
+  app.get("/up", (req, res) => {
     console.log(req.headers);
     return res.status(200).json({ ok: true });
   });
