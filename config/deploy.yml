@@ -9,7 +9,8 @@ image: hidrseekr-api
 servers:
   web:
     - angrytuna.asuscomm.com
-
+  options:
+    add-host: host.docker.internal:host-gateway
   # job:
   #   hosts:
   #     - 192.168.0.1
@@ -49,12 +50,12 @@ builder:
 env:
   clear:
     NODE_ENV: production
-    RIDE_WITH_GPS_COLLECTION_ID: "4155269"
   secret:
-    - DB_FILE_NAME
-    - SESSION_DB
-    - RIDE_WITH_GPS_API_KEY
-    - RIDE_WITH_GPS_AUTH_TOKEN
+    - DATABASE_URL
+    - JWT_SECRET
+    - APPLE_CLIENT_IDS
+    - INVITE_BASE_URL
+    - PORT
 
 # Aliases are triggered with "bin/kamal <alias>". You can overwrite arguments on invocation:
 # "bin/kamal app logs -r job" will tail logs from the first server in the job section.
