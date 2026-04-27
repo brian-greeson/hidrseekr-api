@@ -24,6 +24,7 @@ proxy:
   ssl: true
   hosts: 
   - api.briangreeson.com
+  - api.hidrseekr.com
   # Proxy connects to your container on port 80 by default.
   app_port: 3000
 
