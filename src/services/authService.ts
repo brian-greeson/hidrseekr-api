@@ -7,7 +7,7 @@ import { config } from "../config.js";
 import { defaultNotificationPreferences } from "../domain/defaults.js";
 import { ApiError, invalidRequest, notFound, serverError, unauthorized } from "../domain/errors.js";
 import type { PlayerProfile } from "../domain/types.js";
-import type { newPlayer } from '../db/types.js';
+import type { InsertPlayer } from '../db/types.js';
 
 const appleJwks = createRemoteJWKSet(new URL("https://appleid.apple.com/auth/keys"));
 const jwtSecret = new TextEncoder().encode(config.jwtSecret);
@@ -27,7 +27,7 @@ export async function exchangeAppleCredentials(input: {
   }
 
   const existing = await db.query.players.findFirst({
-    where: eq(players.appleSubject, appleSubject),
+    where: { appleSubject },
   });
 
   const now = new Date();
@@ -83,14 +83,14 @@ export async function authenticateAccessToken(accessToken: string): Promise<Play
     }
 
     const session = await db.query.appSessions.findFirst({
-      where: eq(appSessions.sessionId, sessionId),
+      where: { sessionId },
     });
     if (!session || session.playerId !== playerId || session.expiresAt <= new Date()) {
       throw unauthorized("Access token session is invalid or expired.");
     }
 
     const player = await db.query.players.findFirst({
-      where: eq(players.playerId, playerId),
+      where: { playerId },
     });
     if (!player) {
       throw unauthorized("Access token player does not exist.");
@@ -116,16 +116,32 @@ export function toPlayerProfile(player: PlayerRow): PlayerProfile {
   };
 }
 
-export async function passwordAuth(email: string, password: string) {
+export async function passwordLogin(input: { email: string, password: string }) {
   const player = await db.query.players.findFirst({
-    where: eq(players.email, email)
+    where: { email: input.email }
   })
   if (!player) {
     throw notFound("Player does not exist.");
-
   }
-  return toPlayerProfile(player);
-  return
+
+  // TODO: Validate password
+
+  const expiresAt = new Date(Date.now() + accessTokenTtlSec * 1000);
+  const [session] = await db
+    .insert(appSessions)
+    .values({ playerId: player.playerId, expiresAt })
+    .returning();
+
+  if (!session) {
+    throw new Error("Failed to create app session.");
+  }
+
+  return {
+    access_token: await signAccessToken(player.playerId, session.sessionId, expiresAt),
+    token_type: "Bearer",
+    expires_at: expiresAt.toISOString(),
+    profile: toPlayerProfile(player),
+  };
 }
 
 export async function passwordSignup(input: {
@@ -136,7 +152,8 @@ export async function passwordSignup(input: {
   if (!input.email) {
     throw invalidRequest("Missing required");
   }
-  const exists = await db.query.players.findFirst({ where: eq(players.email, input.email) });
+  const exists = await db.query.players.findFirst({ where: { email: input.email } });
+
   if (exists) {
     throw unauthorized("Player alread exists."); // TODO: obfuscate
   }
@@ -144,14 +161,8 @@ export async function passwordSignup(input: {
     input.displayName = input.email;
   }
 
-  const newPlayerInput: newPlayer = {
-    notificationPreferences: {
-      round_started: true,
-      question_answered: true,
-      curse_played: true,
-      found_requested: true,
-      game_completed: true,
-    },
+  const newPlayerInput: InsertPlayer = {
+    notificationPreferences: defaultNotificationPreferences,
     ...input
   }
   const [player] = (await db.insert(players).values(newPlayerInput).returning());

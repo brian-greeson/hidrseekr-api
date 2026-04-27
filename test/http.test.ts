@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { describe, expect, it, vi } from "vitest";
 import { unauthorized } from "../src/domain/errors.js";
-import { errorHandler } from "../src/http/routes.js";
+import { errorHandler } from "../src/routes/routes.js";
 
 describe("http error handling", () => {
   it("uses the spec error envelope for API errors", () => {

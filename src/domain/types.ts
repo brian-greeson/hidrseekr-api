@@ -263,13 +263,6 @@ export type RoundAggregate = {
   latest_locations: Record<Id, LocationRecord>;
 };
 
-export type GameAggregate = {
-  game: GameSummary;
-  members: GameMember[];
-  current_round_id: Id | null;
-  rounds: RoundAggregate[];
-};
-
 export type RealtimeEventType =
   | "player.joined"
   | "player.left"

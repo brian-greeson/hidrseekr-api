@@ -1,6 +1,6 @@
 import type { IncomingMessage, Server } from "node:http";
 import { WebSocketServer } from "ws";
-import { authenticateAccessToken } from "../auth/authService.js";
+import { authenticateAccessToken } from "../services/authService.js";
 import { unauthorized } from "../domain/errors.js";
 import type { GameAggregate, PlayerProfile, RealtimeEventEnvelope } from "../domain/types.js";
 import { getGameState, onRealtimeEvent, serializeGameState } from "../services/gameService.js";

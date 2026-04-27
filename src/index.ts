@@ -6,8 +6,8 @@ import { startScheduler } from "./services/scheduler.js";
 
 const app = createApp();
 const server = createServer(app);
-attachRealtimeServer(server);
-startScheduler();
+// attachRealtimeServer(server);
+// startScheduler();
 
 server.listen(config.port, () => {
   console.log(`HidrSeekr API listening on :${config.port}`);

@@ -8,14 +8,7 @@ export const defaultNotificationPreferences: NotificationPreferences = {
   game_completed: true,
 };
 
-export const readonlyRuleDefaults: Pick<
-  GameRules,
-  | "start_zone_radius_m"
-  | "initial_hider_radius_m"
-  | "min_hider_radius_m"
-  | "warning_countdown_sec"
-  | "find_confirmation_radius_m"
-> = {
+export const defaultGameRules = {
   start_zone_radius_m: 100,
   initial_hider_radius_m: 5000,
   min_hider_radius_m: 3,

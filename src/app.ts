@@ -1,5 +1,5 @@
 import express from "express";
-import { createV1Router, errorHandler } from "./http/routes.js";
+import { createV1Router, errorHandler } from "./routes/routes.js";
 
 export function createApp() {
   const app = express();

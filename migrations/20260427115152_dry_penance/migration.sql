@@ -1,0 +1,2 @@
+ALTER TABLE "games" ALTER COLUMN "game_end" SET DATA TYPE timestamp with time zone USING "game_end"::timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "games" ALTER COLUMN "game_start" SET DATA TYPE timestamp with time zone USING "game_start"::timestamp with time zone;

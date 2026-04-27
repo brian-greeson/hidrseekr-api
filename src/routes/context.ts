@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { authenticateAccessToken } from "../auth/authService.js";
+import { authenticateAccessToken } from "../services/authService.js";
 import { unauthorized } from "../domain/errors.js";
 import type { PlayerProfile } from "../domain/types.js";
 

@@ -3,7 +3,7 @@ import { db } from "../db/client.js";
 import { players } from "../db/schema.js";
 import { notFound } from "../domain/errors.js";
 import type { NotificationPreferences, PlayerProfile } from "../domain/types.js";
-import { toPlayerProfile } from "../auth/authService.js";
+import { toPlayerProfile } from "./authService.js";
 
 export async function getProfile(playerId: string): Promise<PlayerProfile> {
   const player = await db.query.players.findFirst({
