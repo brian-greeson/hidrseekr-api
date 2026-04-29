@@ -140,7 +140,13 @@ export async function startGame(gameId: string): Promise<GameStateResponse> {
   const game = await getGameById(gameId);
 
   if (!game) {
-    throw new Error("Error gettiung game")
+    throw new Error("Error getting game")
+  }
+
+  // Ensure start conditions have been satisfied
+  // Requrire at least two people
+  if (game.players.length < 2) {
+    throw new ApiError(422, "not enough players", "not enough players");
   }
 
   game.gameStart = new Date();

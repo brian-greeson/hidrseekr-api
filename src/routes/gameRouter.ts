@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { getAuth } from './context.js';
-import { createGame, getGameState, joinGame } from '../services/gameService.js';
-import { validateCreateGame, validateGetGame, validateJoinGame } from '../validation/gameValidators.js';
+import { createGame, getGameState, joinGame, startGame } from '../services/gameService.js';
+import { validateCreateGame, validateGetGame, validateJoinGame, validateStartGame } from '../validation/gameValidators.js';
 
 const gameRouter = Router();
 
@@ -26,6 +26,15 @@ gameRouter.get("/game/join/:gameId",
     const player = getAuth(req);
     const joinGameData = validateJoinGame({ playerId: player.player_id, gameId: req.params.gameId })
     const game = await joinGame(joinGameData);
+    res.status(200).json({ game });
+  }
+)
+
+gameRouter.post("/game/start/:gameId",
+  async (req, res) => {
+    const player = getAuth(req);
+    const startGameData = validateStartGame(req.params.gameId)
+    const game = await startGame(startGameData);
     res.status(200).json({ game });
   }
 )

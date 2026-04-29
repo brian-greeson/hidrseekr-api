@@ -59,3 +59,9 @@ const joinGameSchema = z.object({
 export function validateJoinGame(joinGameData: unknown) {
   return parseOrThrow(joinGameSchema, joinGameData);
 }
+
+const startGameSchema = z.uuid()
+
+export function validateStartGame(startGameData: unknown) {
+  return parseOrThrow(startGameSchema, startGameData)
+}

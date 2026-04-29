@@ -17,6 +17,7 @@ export type ApiErrorCode =
   | "location_rejected"
   | "find_not_allowed"
   | "confirmation_not_allowed"
+  | "not enough players"
   | "server_error";
 
 export class ApiError extends Error {

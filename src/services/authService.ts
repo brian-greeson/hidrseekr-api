@@ -1,27 +1,33 @@
 import { createRemoteJWKSet, jwtVerify, SignJWT } from "jose";
 import { eq } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { db } from "../db/client.js";
 import { appSessions, players } from "../db/schema.js";
 import { config } from "../config.js";
 import { defaultNotificationPreferences } from "../domain/defaults.js";
 import { ApiError, invalidRequest, notFound, serverError, unauthorized } from "../domain/errors.js";
 import type { PlayerProfile } from "../domain/types.js";
-import type { InsertPlayer } from '../db/types.js';
+import type { InsertPlayer, PlayerRow } from '../db/types.js';
 
 const appleJwks = createRemoteJWKSet(new URL("https://appleid.apple.com/auth/keys"));
 const jwtSecret = new TextEncoder().encode(config.jwtSecret);
 const accessTokenTtlSec = 24 * 60 * 60;
 
-type PlayerRow = typeof players.$inferSelect;
+type LoginResponse = {
+  access_token: string,
+  token_type: "Bearer",
+  expires_at: string,
+  profile: PlayerProfile
+}
 
 export async function exchangeAppleCredentials(input: {
   identity_token: string;
   authorization_code: string;
-  display_name_hint?: string | undefined;
-}): Promise<{ access_token: string; token_type: "Bearer"; expires_at: string; profile: PlayerProfile }> {
+}): Promise<LoginResponse> {
   const appleClaims = await verifyAppleIdentityToken(input.identity_token);
   const appleSubject = appleClaims.sub;
+  const email: string = appleClaims.email as string ?? "";
+
   if (!appleSubject) {
     throw unauthorized("Apple identity token is missing a subject.");
   }
@@ -31,22 +37,40 @@ export async function exchangeAppleCredentials(input: {
   });
 
   const now = new Date();
-  const displayName = input.display_name_hint?.trim() || "Player";
-  const [player] = existing
-    ? await db
-      .update(players)
-      .set({ updatedAt: now })
-      .where(eq(players.playerId, existing.playerId))
-      .returning()
-    : await db
+  let player: PlayerRow | undefined
+
+  if (existing) {
+    if (existing.email !== email) {
+      [player] = await db
+        .update(players)
+        .set({
+          email,
+          lastLogin: now,
+          updatedAt: now
+        })
+        .where(eq(players.playerId, existing.playerId))
+        .returning()
+    } else {
+      [player] = await db
+        .update(players)
+        .set({
+          lastLogin: now,
+        })
+        .where(eq(players.playerId, existing.playerId))
+        .returning()
+    }
+  } else {
+    [player] = await db
       .insert(players)
       .values({
         appleSubject,
-        displayName,
+        displayName: "Player" + randomBytes(8).toString('hex'),
         avatarUrl: null,
+        email,
         notificationPreferences: defaultNotificationPreferences,
       })
       .returning();
+  }
 
   if (!player) {
     throw new Error("Failed to upsert player profile.");
@@ -116,7 +140,8 @@ export function toPlayerProfile(player: PlayerRow): PlayerProfile {
   };
 }
 
-export async function passwordLogin(input: { email: string, password: string }) {
+
+export async function passwordLogin(input: { email: string, password: string }): Promise<LoginResponse> {
   const player = await db.query.players.findFirst({
     where: { email: input.email }
   })

@@ -29,6 +29,9 @@ export const players = pgTable("players", {
     .$type<NotificationPreferences>()
     .notNull(),
   email: text("email"),
+  lastLogin: timestamp("last_login", { withTimezone: true, mode: "date" })
+    .notNull()
+    .defaultNow(),
   ...metaData
 });
 

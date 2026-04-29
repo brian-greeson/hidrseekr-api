@@ -3,7 +3,7 @@ import { z } from "zod";
 const envSchema = z.object({
   DATABASE_URL: z.string().url().default("postgres://postgres:postgres@localhost:5432/hidrseekr"),
   JWT_SECRET: z.string().min(32).default("dev-only-replace-this-secret-32-chars"),
-  APPLE_CLIENT_IDS: z.string().default("com.example.hidrseekr"),
+  APPLE_CLIENT_IDS: z.string().default("com.mountainsentry.hidrseekr"),
   INVITE_BASE_URL: z.string().url().default("https://example.com/invite"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
 });
