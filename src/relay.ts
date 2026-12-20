@@ -1,0 +1,107 @@
+import { createServer } from "node:http";
+import { WebSocket, WebSocketServer } from "ws";
+import { createApp } from "./app.js";
+
+import { Sessions, type Session } from "./sessions.js";
+import { record, type Message } from "./game.js";
+
+export class Client {
+  session?: Session;
+  get open() {
+    return this.socket.readyState === WebSocket.OPEN;
+  }
+  private windowStart = 0;
+  private count = 0;
+
+  constructor(
+    readonly socket: WebSocket,
+    readonly ip: string,
+  ) {}
+
+  allow(now: number) {
+    if (now - this.windowStart >= 1000) {
+      this.windowStart = now;
+      this.count = 0;
+    }
+    if (++this.count <= 24) return true;
+    this.socket.close(1008, "rateLimited");
+    return false;
+  }
+
+  send(message: Message) {
+    const data = JSON.stringify({ v: 1, ...message });
+    if (this.socket.readyState !== WebSocket.OPEN) return;
+    if (this.socket.bufferedAmount + Buffer.byteLength(data) > 65536) {
+      this.socket.terminate();
+      return;
+    }
+    this.socket.send(data);
+  }
+
+  error(code: string) {
+    this.send({ type: "error", code });
+  }
+}
+
+export function createRelayServer(now = Date.now) {
+  const server = createServer(createApp());
+  const ws = new WebSocketServer({
+    noServer: true,
+    maxPayload: 32768,
+    perMessageDeflate: false,
+    autoPong: false,
+  });
+  const sessions = new Sessions();
+  const beats = new Map<WebSocket, { due: number; waiting: boolean }>();
+  const timer = setInterval(() => {
+    const t = now();
+    sessions.expire(t);
+    for (const [socket, beat] of beats) {
+      if (socket.readyState !== WebSocket.OPEN || t < beat.due) continue;
+      if (beat.waiting) socket.terminate();
+      else {
+        beat.waiting = true;
+        beat.due = t + 15000;
+        socket.ping();
+      }
+    }
+  }, 500).unref();
+  server.once("close", () => clearInterval(timer));
+  server.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/v1/relay" || ws.clients.size >= 128) {
+      const status = req.url === "/v1/relay" ? "503 Service Unavailable" : "404 Not Found";
+      socket.end("HTTP/1.1 " + status + "\r\nConnection: close\r\n\r\n");
+      return;
+    }
+    ws.handleUpgrade(req, socket, head, (socket) => {
+      const client = new Client(socket, req.socket.remoteAddress ?? "unknown");
+      const beat = { due: now() + 15000, waiting: false };
+      beats.set(socket, beat);
+      socket.on("pong", () => {
+        if (client.allow(now())) beat.waiting = false;
+      });
+      socket.once("close", () => {
+        beats.delete(socket);
+        sessions.disconnect(client, now());
+      });
+      socket.on("error", () => socket.terminate());
+      socket.on("ping", (data) => {
+        if (client.allow(now())) socket.pong(data);
+      });
+      socket.on("message", (data, binary) => {
+        if (socket.readyState !== WebSocket.OPEN || !client.allow(now())) return;
+        if (binary) return client.error("binary");
+        let m: unknown;
+        try {
+          m = JSON.parse(data.toString());
+        } catch {
+          return client.error("invalidJson");
+        }
+        if (!record(m) || typeof m.type !== "string") return client.error("invalidMessage");
+        if (m.v !== 1) return client.error("unsupportedVersion");
+        sessions.handle(client, m, now());
+      });
+    });
+  });
+  return server;
+}
