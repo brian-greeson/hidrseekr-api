@@ -61,6 +61,7 @@ export class Detector {
 }
 
 export class Engine {
+  overdue = false;
   host: Point = [-440, -460];
   seeker: Point = [368, 420];
   radius = full;
@@ -125,6 +126,7 @@ export class Engine {
   private enter() {
     if (this.zone) return;
     this.trail = new Trail();
+    this.overdue = false;
     this.zone = this.host;
     this.radius = this.limit = this.settings.trigger;
     this.restart();
@@ -177,7 +179,11 @@ export class Engine {
   private integrate(dt: number) {
     if (this.outside) return;
     const s = this.settings;
-    if (this.traveling && this.terrain !== "retracing") {
+    if (this.overdue && this.zone) {
+      this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
+      return;
+    }
+    if (!this.overdue && this.traveling && this.terrain !== "retracing") {
       if (this.zone) {
         if (this.gps) this.pending += dt;
         else this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
@@ -191,7 +197,7 @@ export class Engine {
         this.radius + s.endExpansion * clamp(this.idle - s.endDelay, 0, dt),
       );
     } else {
-      const elapsed = clamp(this.idle - s.delay, 0, dt);
+      const elapsed = this.overdue ? dt : clamp(this.idle - s.delay, 0, dt);
       const slope = (s.initialClosing - s.finalClosing) / (full - s.trigger);
       const speed = s.finalClosing + slope * (this.radius - s.trigger);
       const change =
@@ -261,7 +267,7 @@ export class Engine {
     const progress = wasOnRoute
       ? passage.fresh
       : Math.min(passage.fresh, Math.max(0, d - this.furthest));
-    this.radius = Math.min(full, this.radius + progress * s.recession);
+    if (!this.overdue) this.radius = Math.min(full, this.radius + progress * s.recession);
     if (this.terrain !== "fresh" || wasOnRoute || progress > 0) {
       this.traveling = true;
       if (this.terrain !== "retracing") this.idle = 0;

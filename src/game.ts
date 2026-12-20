@@ -1,3 +1,4 @@
+import { Questions } from "./questions.js";
 import { randomInt } from "node:crypto";
 import { Detector, Engine, defaults, type Settings } from "./engine.js";
 import { half, foot, distance, project, add, mul, full, type Point } from "./geometry.js";
@@ -64,6 +65,23 @@ class Player {
 }
 export class Game {
   roundId = 1;
+  questions = new Questions();
+  private clockAt = 0;
+  private lastQuestions = "";
+  private lastPreview: boolean | undefined;
+  private advance(ms: number, speed?: number) {
+    const q = this.questions;
+    const dt = Math.max(0, ms - this.clockAt);
+    // A single tick can span both normal movement and an overdue penalty.
+    if (q.elapsedMs < q.dueMs && q.elapsedMs + dt >= q.dueMs) {
+      this.engine.advance((this.clockAt + q.dueMs - q.elapsedMs) / 1000, speed);
+    }
+    q.elapsedMs += dt;
+    this.clockAt = ms;
+    q.sync(this.engine);
+    this.engine.advance(ms / 1000, speed);
+    q.sync(this.engine);
+  }
   next = { host: 1, seeker: 1 };
   engine = new Engine(randomInt(10000));
   players = { host: new Player(), seeker: new Player() };
@@ -114,6 +132,7 @@ export class Game {
   private play(now: number) {
     const g = this.engine;
     this.status = "playing";
+    this.clockAt = now;
     g.resume(now / 1000);
     g.gps = this.players.host.source === "GPS";
     // Restore both current positions before checking proximity. Never sweep a gap.
@@ -132,11 +151,11 @@ export class Game {
     if (this.status !== "playing") return;
     const g = this.engine;
     if (now >= this.stopAt) {
-      g.advance(this.stopAt / 1000);
+      this.advance(this.stopAt);
       g.stop();
       this.stopAt = Infinity;
     }
-    g.advance(now / 1000, this.players.host.source === "Auto" ? this.speed : undefined);
+    this.advance(now, this.players.host.source === "Auto" ? this.speed : undefined);
   }
   accept(role: Role, m: Message, now: number, transit = 0) {
     if (!exact(m, "type", "sessionId", "roundId", "seq", "payload") || !record(m.payload))
@@ -153,9 +172,11 @@ export class Game {
     this.next[role] = m.seq + 1;
     this.pauseIfNeeded();
     if (this.status === "paused" && !this.held && this.ready) this.play(now);
+    this.questions.sync(this.engine);
     return;
   }
   private reset() {
+    this.questions = new Questions();
     this.roundId++;
     this.status = "waiting";
     this.held = false;
@@ -193,6 +214,28 @@ export class Game {
     const fields = (...keys: string[]) => exact(p, "action", ...keys);
     const bad = "invalidPayload";
     switch (p.action) {
+      case "ask":
+        if (
+          role !== "seeker" ||
+          this.status !== "playing" ||
+          p.phase !== g.phase ||
+          typeof p.card !== "string" ||
+          !(p.card === "direction" ? fields("card", "phase", "axis") : fields("card", "phase")) ||
+          !this.questions.ask(p.card, p.axis)
+        )
+          return bad;
+        return;
+      case "submit":
+      case "cantAnswer":
+        if (
+          role !== "host" ||
+          this.status !== "playing" ||
+          !fields("questionId") ||
+          typeof p.questionId !== "string" ||
+          !this.questions.answer(g, p.questionId, p.action, now)
+        )
+          return bad;
+        return;
       case "invalid":
         if (
           !fields("reason") ||
@@ -366,6 +409,11 @@ export class Game {
   publish(now: number, sessionId: string, send: (role: Role, m: Message) => void, force = false) {
     const g = this.engine;
     const common = this.common();
+    const q = this.questions;
+    const questions = q.state();
+    const questionKey = JSON.stringify(questions);
+    const questionChanged = questionKey !== this.lastQuestions;
+    this.lastQuestions = questionKey;
     const control = JSON.stringify([
       this.roundId,
       common,
@@ -384,25 +432,33 @@ export class Game {
           ? JSON.stringify([g.zone, g.limit])
           : JSON.stringify([g.radius, g.host, g.limit, g.zone]);
     const markers = JSON.stringify([g.host, g.seeker]);
-    if (
+    const preview = q.preview(g);
+    const publishMap =
       transition ||
-      (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers))
-    ) {
-      this.previous = control;
-      this.lastFrame = now;
-      const points = transition || key !== this.geometry ? g.points : undefined;
-      this.geometry = key;
-      this.markers = markers;
-      const seq = ++this.sequence;
-      // A private hider marker update alone must not signal movement to the seeker.
+      questionChanged ||
+      (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers));
+    // A crossing can change the answer between map frames. Notify the hider
+    // immediately without advancing either player's normal map update schedule.
+    if (publishMap || preview !== this.lastPreview) {
+      this.lastPreview = preview;
+      const points = publishMap && (transition || key !== this.geometry) ? g.points : undefined;
       const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
-      this.seekerMarker = g.seeker;
+      if (publishMap) {
+        this.previous = control;
+        this.lastFrame = now;
+        this.geometry = key;
+        this.markers = markers;
+        this.seekerMarker = g.seeker;
+      }
+      const seq = ++this.sequence;
       for (const role of roles) {
-        if (role === "seeker" && !points && !seekerChanged) continue;
+        if (role === "seeker" && (!publishMap || (!questionChanged && !points && !seekerChanged)))
+          continue;
         const player = this.players[role];
         // Never spread engine state into a player message.
         const payload = {
           ...common,
+          questions,
           accepted: this.next[role] - 1,
           points,
           snap: transition,
@@ -420,6 +476,7 @@ export class Game {
               ? payload
               : {
                   ...payload,
+                  preview,
                   seeker: g.seeker,
                   settings: g.settings,
                   mode: g.mode,
@@ -428,6 +485,14 @@ export class Game {
                 },
         });
       }
+    }
+    // Keep answers off frequent map frames, replay in bounded batches on resync.
+    if (force) q.sent = 0;
+    if (q.sent < q.history.length) {
+      const answers = q.history.slice(q.sent, q.sent + 32);
+      for (const role of roles)
+        send(role, { type: "answers", sessionId, roundId: this.roundId, index: q.sent, answers });
+      q.sent += answers.length;
     }
     if (force || !g.settings.showHiderRoute || !g.trail.segments.length) {
       this.routeIndex = 0;

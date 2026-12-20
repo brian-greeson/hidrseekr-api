@@ -35,3 +35,11 @@ Overview counts pairings since startup. Games includes waiting hosts. Open a gam
 Use a fresh database or empty the dedicated game tables explicitly during alpha cutover. The Database tab creates the two empty history tables on request. Startup never drops tables or migrates data.
 
 Completed sessions record timing, round count, end reason and anonymous per-role message counts in `phase1_games` and `phase1_players`. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
+
+## Two-phone questions
+
+Run matching API and iOS builds. Start Chase and tap Questions on the seeker map. Both calculated cards and the question timer work without a database or object storage.
+
+For photo delivery set `S3_URL`, `S3_BUCKET`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the API environment. Use the private sfo3 Space in `.env.example` with permission to put, get and delete question photos. Set `NODE_ENV=production` on the hosted instance. Never include these credentials in the app. Missing storage configuration returns HTTP 503 for photo transfers.
+
+Photos are private and identified by round and question. Reset and session end initiate object deletion with retries. A process crash or persistent storage outage can leave unreachable objects. Use a bucket lifecycle expiration rule scoped to `question-photos/` as a backstop, allowing enough time for active play. No bucket settings are changed by this app.

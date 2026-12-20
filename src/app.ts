@@ -1,6 +1,6 @@
 import express from "express";
 
-export function createApp(admin?: express.Router) {
+export function createApp(admin?: express.Router, photos?: express.Router) {
   const app = express();
   app.disable("x-powered-by");
 
@@ -8,6 +8,7 @@ export function createApp(admin?: express.Router) {
     res.json({ ok: true });
   });
 
+  if (photos) app.use(photos);
   if (admin) app.use("/admin", admin);
 
   app.use((_req, res) => {

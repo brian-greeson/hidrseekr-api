@@ -1,3 +1,4 @@
+import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
 
@@ -40,6 +41,7 @@ export class Session {
   }
 
   readonly game = new Game();
+  readonly photos = new Map<string, string>();
   constructor(
     public host: Client | undefined,
     readonly code: string,
@@ -52,8 +54,17 @@ export class Sessions {
   constructor(
     private now = Date.now,
     private archive?: (game: Summary) => void,
+    readonly store?: PhotoStore,
   ) {}
 
+  photoSession(id: string) {
+    const s = this.sessions.get(id);
+    return s?.paired ? s : undefined;
+  }
+  private clearPhotos(s: Session) {
+    if (this.store) for (const key of s.photos.values()) void discard(this.store, key);
+    s.photos.clear();
+  }
   overview() {
     return {
       total: this.total,
@@ -113,6 +124,7 @@ export class Sessions {
         hostMessages: s.hostMessages,
         seekerMessages: s.seekerMessages,
       });
+    this.clearPhotos(s);
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);
     for (const c of [s.host, s.pending?.client, s.seeker]) {
@@ -259,8 +271,10 @@ export class Sessions {
         if (m.sessionId !== s.id) return c.error("wrongSession");
         if (!s.host?.open || !s.seeker?.open) return c.error("peerOffline");
         const role = c === s.host ? "host" : "seeker";
+        const round = s.game.roundId;
         const error = s.game.accept(role, m, now, c.transit);
         if (error) return c.error(error);
+        if (round !== s.game.roundId) this.clearPhotos(s);
         if (role === "host") s.hostMessages++;
         else s.seekerMessages++;
         return s.publish(now);

@@ -1,3 +1,4 @@
+import { photoRouter, spaces } from "./photos.js";
 import { randomUUID } from "node:crypto";
 import { adminRouter } from "./admin.js";
 import { History } from "./history.js";
@@ -48,11 +49,16 @@ export class Client {
   }
 }
 
-export function createRelayServer(now = () => performance.timeOrigin + performance.now()) {
+export function createRelayServer(
+  now = () => performance.timeOrigin + performance.now(),
+  store = spaces(),
+) {
   const clients = new Map<string, Client>();
   const history = new History(process.env.DATABASE_URL);
-  const sessions = new Sessions(now, (game) => history.save(game));
-  const server = createServer(createApp(adminRouter(sessions, clients, history, now)));
+  const sessions = new Sessions(now, (game) => history.save(game), store);
+  const server = createServer(
+    createApp(adminRouter(sessions, clients, history, now), photoRouter(sessions, now)),
+  );
   server.once("close", () => void history.close());
   const ws = new WebSocketServer({
     noServer: true,

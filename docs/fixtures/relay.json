@@ -16,6 +16,7 @@
         -122.626
       ],
       "sideM": 1609.344,
+      "questions": { "used": [], "cooldown": {}, "remaining": 0 },
       "status": "waiting",
       "phase": "chase",
       "zone": null,
@@ -65,6 +66,7 @@
         -122.626
       ],
       "sideM": 1609.344,
+      "questions": { "used": [], "cooldown": {}, "remaining": 0 },
       "status": "waiting",
       "phase": "chase",
       "zone": null,
@@ -127,6 +129,7 @@
         -122.62
       ],
       "sideM": 1609.344,
+      "questions": { "used": [], "cooldown": {}, "remaining": 0 },
       "status": "waiting",
       "phase": "chase",
       "zone": null,
@@ -176,6 +179,7 @@
         -122.62
       ],
       "sideM": 1609.344,
+      "questions": { "used": [], "cooldown": {}, "remaining": 0 },
       "status": "waiting",
       "phase": "chase",
       "zone": null,

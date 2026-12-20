@@ -1,8 +1,11 @@
+import sharp from "sharp";
 import { once, on } from "node:events";
 import { WebSocket } from "ws";
 import { vi, afterEach, beforeEach, expect, test } from "vitest";
 import { Client, createRelayServer } from "../src/relay.js";
 
+const images = new Map<string, Buffer>();
+let holdUpload: Promise<void> | undefined;
 let time = 100000;
 let server: ReturnType<typeof createRelayServer>;
 let url: string;
@@ -13,7 +16,20 @@ beforeEach(async () => {
   vi.stubEnv("DATABASE_URL", "");
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   time = 100000;
-  server = createRelayServer(() => time);
+  images.clear();
+  holdUpload = undefined;
+  server = createRelayServer(() => time, {
+    async put(key, data) {
+      images.set(key, data);
+      await holdUpload;
+    },
+    async get(key) {
+      return images.get(key)!;
+    },
+    async remove(key) {
+      images.delete(key);
+    },
+  });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const addr = server.address();
@@ -168,6 +184,7 @@ async function maps(h: Phone, j: Phone) {
     Object.keys(b.payload).every((k) =>
       [
         "accepted",
+        "questions",
         "center",
         "sideM",
         "status",
@@ -450,4 +467,140 @@ test("reset cannot make a backgrounded Manual player ready before foreground con
   expect(await maps(h, j)).toMatchObject({ status: "waiting", seekerReady: true });
   h.send("input", frame(sessionId, { action: "start" }, 5, 2));
   expect((await maps(h, j)).status).toBe("playing");
+});
+
+test("photo delivery checks credentials, shares only accepted JPEGs and deletes on reset", async () => {
+  const { h, j, sessionId, token, seekerToken } = await synced();
+  j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "feet" }, 2));
+  const id = (await maps(h, j)).questions.open.id;
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
+  const data = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+    .jpeg()
+    .withMetadata()
+    .toBuffer();
+  const put = (credential: string, body = data) =>
+    fetch(path, {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + credential, "Content-Type": "image/jpeg" },
+      body: new Uint8Array(body),
+    });
+  expect((await fetch(path)).status).toBe(403);
+  expect((await put(seekerToken)).status).toBe(403);
+  expect((await put(token, Buffer.from("invalid"))).status).toBe(400);
+  expect((await put(token)).status).toBe(201);
+  expect((await maps(h, j)).questions.cooldown.feet).toBe(300);
+  for (const phone of [h, j]) expect((await phone.read("answers")).answers[0].id).toBe(id);
+  expect((await put(token)).status).toBe(409);
+  const get = (credential: string) =>
+    fetch(path, { headers: { Authorization: "Bearer " + credential } });
+  const other = await pair();
+  expect((await get(other.token)).status).toBe(403);
+  const res = await get(seekerToken);
+  expect(res.status).toBe(200);
+  expect((await sharp(Buffer.from(await res.arrayBuffer())).metadata()).exif).toBeUndefined();
+  expect(images.size).toBe(1);
+  h.send("input", frame(sessionId, { action: "reset" }, 3));
+  await maps(h, j);
+  expect(images.size).toBe(0);
+  expect((await get(seekerToken)).status).toBe(403);
+});
+
+test("Endgame during a pending upload discards the photo and leaves the next card available", async () => {
+  const { h, j, sessionId, token } = await synced();
+  j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "selfie" }, 2));
+  const id = (await maps(h, j)).questions.open.id;
+  const gate = Promise.withResolvers<void>();
+  holdUpload = gate.promise;
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: "red" } })
+    .jpeg()
+    .toBuffer();
+  const upload = fetch(path, {
+    method: "PUT",
+    body: new Uint8Array(bytes),
+    headers: { Authorization: "Bearer " + token, "Content-Type": "image/jpeg" },
+  });
+  try {
+    await vi.waitFor(() => expect(images.size).toBe(1));
+    h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+    expect((await maps(h, j)).questions.open).toBeUndefined();
+    j.send("input", frame(sessionId, { action: "ask", phase: "endgame", card: "selfie" }, 3));
+    expect((await maps(h, j)).questions.open.id).not.toBe(id);
+  } finally {
+    gate.resolve();
+  }
+  expect((await upload).status).toBe(409);
+  expect(images.size).toBe(0);
+});
+
+test("failed photo storage leaves the same prompt open for retry and leaving clears the retry", async () => {
+  const { h, j, sessionId, token } = await synced();
+  j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "street" }, 2));
+  const id = (await maps(h, j)).questions.open.id;
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
+  const bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } })
+    .jpeg()
+    .toBuffer();
+  const upload = () =>
+    fetch(path, {
+      method: "PUT",
+      body: new Uint8Array(bytes),
+      headers: { Authorization: "Bearer " + token, "Content-Type": "image/jpeg" },
+    });
+  const gate = Promise.withResolvers<void>();
+  holdUpload = gate.promise;
+  const first = upload();
+  await vi.waitFor(() => expect(images.size).toBe(1));
+  gate.reject(new Error("interrupted transfer"));
+  expect((await first).status).toBe(503);
+  expect(images.size).toBe(0);
+  holdUpload = undefined;
+  expect((await upload()).status).toBe(201);
+  expect((await maps(h, j)).questions.cooldown.street).toBe(300);
+  for (const phone of [h, j]) expect((await phone.read("answers")).answers).toHaveLength(1);
+  j.send("leave");
+  await h.read("ended");
+  expect(images.size).toBe(0);
+});
+
+test("moving across North updates the hider preview and submits the final answer to both phones", async () => {
+  const { h, j, sessionId } = await synced();
+  j.send(
+    "input",
+    frame(sessionId, { action: "ask", phase: "chase", card: "direction", axis: "North" }, 2),
+  );
+  const first = await maps(h, j);
+  expect(first.preview).toBe(true);
+  const questionId = first.questions.open.id;
+  time += 100;
+  j.send("input", frame(sessionId, { action: "manual", point: [440, -600], ended: true }, 3));
+  const crossing = (await h.read("state")).payload;
+  expect(crossing.preview).toBe(false);
+  expect(crossing.points).toBeUndefined();
+  j.send("ping", { nonce: "crossing" });
+  await j.read("pong");
+  time += 50;
+  h.send("input", frame(sessionId, { action: "submit", questionId }, 3));
+  expect((await maps(h, j)).questions.used).toEqual(["direction"]);
+  for (const phone of [h, j]) {
+    const { answers } = await phone.read("answers");
+    expect(answers).toEqual([
+      {
+        id: questionId,
+        card: "direction",
+        direction: "North",
+        at: time,
+        yes: false,
+        center: [440, -600],
+      },
+    ]);
+  }
+  j.send("input", frame(sessionId, { action: "ask", card: "street", phase: "chase" }, 4));
+  const photo = (await maps(h, j)).questions.open;
+  h.send("input", frame(sessionId, { action: "cantAnswer", questionId: photo.id }, 4));
+  expect((await maps(h, j)).questions.declined).toEqual(photo);
+  j.send("input", frame(sessionId, { action: "ask", card: "street", phase: "chase" }, 5));
+  const retry = (await maps(h, j)).questions;
+  expect(retry.declined).toBeUndefined();
+  expect(retry.open.id).not.toBe(photo.id);
 });
