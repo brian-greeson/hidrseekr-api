@@ -43,3 +43,9 @@ Run matching API and iOS builds. Start Chase and tap Questions on the seeker map
 For photo delivery set `S3_URL`, `S3_BUCKET`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the API environment. Use the private sfo3 Space in `.env.example` with permission to put, get and delete question photos. Set `NODE_ENV=production` on the hosted instance. Never include these credentials in the app. Missing storage configuration returns HTTP 503 for photo transfers.
 
 Photos are private and identified by round and question. Reset and session end initiate object deletion with retries. A process crash or persistent storage outage can leave unreachable objects. Use a bucket lifecycle expiration rule scoped to `question-photos/` as a backstop, allowing enough time for active play. No bucket settings are changed by this app.
+
+## Paired round UI
+
+Deploy the matching relay and iOS app together. The hosted relay must serve the Apple association file at `/.well-known/apple-app-site-association` and the invite fallback at `/join/{code}`. The app target uses Associated Domains for the hosted relay. Verify the signing profile includes the capability before distribution. The share sheet can send the game link through Messages. The six-digit code also works for simulator and custom relay testing.
+
+Find requests use the same private photo store as question answers. See [the relay protocol](docs/RELAY.md#invites-finds-and-role-changes) for decisions and role changes.

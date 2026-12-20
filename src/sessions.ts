@@ -2,7 +2,7 @@ import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
 
-import { Game, exact, type Message } from "./game.js";
+import { Game, exact, record, type Message } from "./game.js";
 function fields(m: Message, ...keys: string[]) {
   return exact(m, "type", ...keys);
 }
@@ -275,6 +275,16 @@ export class Sessions {
         const error = s.game.accept(role, m, now, c.transit);
         if (error) return c.error(error);
         if (round !== s.game.roundId) this.clearPhotos(s);
+        if (record(m.payload) && m.payload.action === "nextRound") {
+          [s.host, s.seeker] = [s.seeker, s.host];
+          [s.tokens.host, s.tokens.seeker] = [s.tokens.seeker, s.tokens.host];
+        }
+        const find = s.game.find;
+        if (find && find.status !== "pending") {
+          const key = s.photos.get(find.id);
+          if (key && this.store) void discard(this.store, key);
+          s.photos.delete(find.id);
+        }
         if (role === "host") s.hostMessages++;
         else s.seekerMessages++;
         return s.publish(now);

@@ -66,6 +66,10 @@ class Player {
 export class Game {
   roundId = 1;
   questions = new Questions();
+  find?: { id: string; status: "pending" | "confirmed" | "rejected" };
+  get canFind() {
+    return this.status === "playing" && !!this.engine.zone && this.find?.status !== "pending";
+  }
   private clockAt = 0;
   private lastQuestions = "";
   private lastPreview: boolean | undefined;
@@ -88,7 +92,7 @@ export class Game {
   center: Point = [45.527, -122.626];
   private chooseCenter = true;
   speed = 4;
-  status: "waiting" | "playing" | "paused" = "waiting";
+  status: "waiting" | "playing" | "paused" | "complete" = "waiting";
   private held = false;
   private stopAt = Infinity;
   private lastFrame = -Infinity;
@@ -143,6 +147,7 @@ export class Game {
     g.check();
   }
   tick(now: number) {
+    if (this.status === "complete") return;
     for (const r of roles) {
       const p = this.players[r];
       if (p.ready && p.source === "GPS" && now - p.sampleAt > 3000) p.invalidate("stale");
@@ -170,12 +175,20 @@ export class Game {
     const error = this.input(role, m.payload, now, transit);
     if (error) return error;
     this.next[role] = m.seq + 1;
+    if (m.payload.action === "nextRound") {
+      // Sequence numbers and movement sources belong to phones, not roles.
+      this.next = { host: this.next.seeker, seeker: this.next.host };
+      this.players = { host: this.players.seeker, seeker: this.players.host };
+      if (this.players.seeker.source === "Auto") this.players.seeker.source = "Manual";
+      this.reset();
+    }
     this.pauseIfNeeded();
     if (this.status === "paused" && !this.held && this.ready) this.play(now);
     this.questions.sync(this.engine);
     return;
   }
   private reset() {
+    delete this.find;
     this.questions = new Questions();
     this.roundId++;
     this.status = "waiting";
@@ -213,9 +226,31 @@ export class Game {
       g = this.engine;
     const fields = (...keys: string[]) => exact(p, "action", ...keys);
     const bad = "invalidPayload";
+    if (this.status === "complete") {
+      return p.action === "nextRound" && fields() ? undefined : "wrongRound";
+    }
     switch (p.action) {
+      case "confirmFind":
+      case "rejectFind":
+        if (
+          role !== "host" ||
+          !fields("findId") ||
+          this.find?.status !== "pending" ||
+          p.findId !== this.find.id
+        )
+          return bad;
+        if (p.action === "confirmFind") {
+          this.find.status = "confirmed";
+          this.status = "complete";
+          this.questions = new Questions();
+          g.overdue = false;
+        } else {
+          this.find.status = "rejected";
+        }
+        return;
       case "ask":
         if (
+          this.find?.status === "pending" ||
           role !== "seeker" ||
           this.status !== "playing" ||
           p.phase !== g.phase ||
@@ -339,6 +374,7 @@ export class Game {
         return;
       case "phase":
         if (
+          this.find?.status === "pending" ||
           !fields("mode") ||
           this.status !== "playing" ||
           !(p.mode === "Auto" || p.mode === "Chase" || p.mode === "Endgame")
@@ -417,6 +453,7 @@ export class Game {
     const control = JSON.stringify([
       this.roundId,
       common,
+      this.find,
       g.outside,
       g.mode,
       g.settings,
@@ -458,6 +495,7 @@ export class Game {
         // Never spread engine state into a player message.
         const payload = {
           ...common,
+          ...(this.find && { find: this.find }),
           questions,
           accepted: this.next[role] - 1,
           points,
@@ -468,6 +506,7 @@ export class Game {
         };
         send(role, {
           type: "state",
+          role,
           sessionId,
           roundId: this.roundId,
           seq,

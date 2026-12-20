@@ -185,6 +185,7 @@ async function maps(h: Phone, j: Phone) {
       [
         "accepted",
         "questions",
+        "find",
         "center",
         "sideM",
         "status",
@@ -603,4 +604,99 @@ test("moving across North updates the hider preview and submits the final answer
   const retry = (await maps(h, j)).questions;
   expect(retry.declined).toBeUndefined();
   expect(retry.open.id).not.toBe(photo.id);
+});
+
+test("only the seeker can send a find in Endgame, only the hider can decide, then roles swap", async () => {
+  const { h, j, sessionId, token, seekerToken } = await synced();
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/");
+  const data = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
+    .jpeg()
+    .toBuffer();
+  const put = (credential: string) =>
+    fetch(path + "find", {
+      method: "PUT",
+      headers: { Authorization: "Bearer " + credential, "Content-Type": "image/jpeg" },
+      body: new Uint8Array(data),
+    });
+  expect((await put(seekerToken)).status).toBe(409);
+  h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+  await maps(h, j);
+  expect((await put(token)).status).toBe(403);
+  j.send("input", frame(sessionId, { action: "ask", card: "short", phase: "endgame" }, 2));
+  const question = (await maps(h, j)).questions.open;
+  expect((await put(seekerToken)).status).toBe(201);
+  const { id } = (await maps(h, j)).find;
+  expect((await put(seekerToken)).status).toBe(409);
+  expect((await fetch(path + id, { headers: { Authorization: "Bearer " + token } })).status).toBe(
+    200,
+  );
+  j.send("input", frame(sessionId, { action: "confirmFind", findId: id }, 3));
+  await j.error("invalidPayload");
+  h.send("input", frame(sessionId, { action: "rejectFind", findId: id }, 4));
+  expect(await maps(h, j)).toMatchObject({
+    status: "playing",
+    find: { status: "rejected" },
+    questions: { open: question },
+  });
+  expect(images.size).toBe(0);
+  expect((await put(seekerToken)).status).toBe(201);
+  const second = (await maps(h, j)).find;
+  h.send("input", frame(sessionId, { action: "confirmFind", findId: id }, 5));
+  await h.error("invalidPayload");
+  h.send("input", frame(sessionId, { action: "confirmFind", findId: second.id }, 6));
+  expect((await maps(h, j)).status).toBe("complete");
+  expect(images.size).toBe(0);
+  j.send("input", frame(sessionId, { action: "nextRound" }, 3));
+  const a = await h.read("state"),
+    b = await j.read("state");
+  expect(a).toMatchObject({
+    role: "seeker",
+    roundId: 2,
+    payload: { status: "waiting", accepted: 6 },
+  });
+  expect(a.payload).not.toHaveProperty("seeker");
+  expect(b).toMatchObject({
+    role: "host",
+    roundId: 2,
+    payload: { accepted: 3, questions: { used: [] } },
+  });
+  h.send("input", frame(sessionId, { action: "nextRound" }, 7));
+  await h.error("wrongRound");
+  j.send("input", frame(sessionId, { action: "start" }, 4, 2));
+  expect((await maps(j, h)).status).toBe("playing");
+  h.socket.terminate();
+  await j.read("peerStatus");
+  const resumed = await phone();
+  resumed.send("resume", { sessionId, token });
+  expect(await resumed.read("resumed")).toMatchObject({ role: "seeker", nextSeq: 7 });
+});
+
+test("a late find upload cannot attach to the next round", async () => {
+  const { h, j, sessionId, seekerToken } = await synced();
+  h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+  await maps(h, j);
+  const gate = Promise.withResolvers<void>();
+  holdUpload = gate.promise;
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/find");
+  const bytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: "blue" } })
+    .jpeg()
+    .toBuffer();
+  const upload = fetch(path, {
+    method: "PUT",
+    body: new Uint8Array(bytes),
+    headers: { Authorization: "Bearer " + seekerToken, "Content-Type": "image/jpeg" },
+  });
+  try {
+    await vi.waitFor(() => expect(images.size).toBe(1));
+    h.send("input", frame(sessionId, { action: "reset" }, 4));
+    await maps(h, j);
+    h.send("input", frame(sessionId, { action: "start" }, 5, 2));
+    await maps(h, j);
+    h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 6, 2));
+    expect((await maps(h, j)).find).toBeUndefined();
+  } finally {
+    gate.resolve();
+  }
+  expect((await upload).status).toBe(409);
+  expect(images.size).toBe(0);
 });

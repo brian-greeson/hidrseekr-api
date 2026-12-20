@@ -27,3 +27,15 @@ test("unregistered routes return a JSON 404", async () => {
   expect(response.status).toBe(404);
   expect(await response.json()).toEqual({ error: "Not found" });
 });
+
+test("iOS invite association and non-consuming fallback preserve leading zeroes", async () => {
+  const association = await fetch(baseURL + "/.well-known/apple-app-site-association");
+  expect(await association.json()).toMatchObject({
+    applinks: {
+      details: [{ appIDs: ["27C878UH3T.com.hidrseekr.app"], components: [{ "/": "/join/*" }] }],
+    },
+  });
+  const page = await fetch(baseURL + "/join/004201");
+  expect(await page.text()).toContain("hidrseekr://join/004201");
+  expect((await fetch(baseURL + "/join/invalid")).status).toBe(404);
+});

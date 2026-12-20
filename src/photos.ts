@@ -74,11 +74,13 @@ export function photoRouter(sessions: Sessions, now: () => number) {
     res.set("Cache-Control", "private, no-store");
     const s = sessions.photoSession(req.params.session);
     const auth = req.get("Authorization");
+    const writer = req.params.id === "find" ? "seeker" : "host";
     if (
       !s ||
       String(s.game.roundId) !== req.params.round ||
-      (auth !== "Bearer " + s.tokens.host &&
-        !(req.method === "GET" && auth === "Bearer " + s.tokens.seeker))
+      (req.method === "GET"
+        ? ![s.tokens.host, s.tokens.seeker].some((token) => auth === "Bearer " + token)
+        : auth !== "Bearer " + s.tokens[writer])
     )
       return res.sendStatus(403);
     if (!store) return res.sendStatus(503);
@@ -98,21 +100,23 @@ export function photoRouter(sessions: Sessions, now: () => number) {
   });
   router.put(path, express.raw({ type: "image/jpeg", limit: 1000000 }), async (req, res) => {
     const { session, round, id } = req.params;
+    const isFind = id === "find";
+    const lock = session + "/" + round + "/" + id;
     const s = sessions.photoSession(session);
     if (
       !s ||
       !store ||
       String(s.game.roundId) !== round ||
-      !s.game.questions.isPhoto(id) ||
+      (isFind ? !s.game.canFind : !s.game.questions.isPhoto(id)) ||
       s.game.status !== "playing" ||
-      uploading.has(id)
+      uploading.has(lock)
     )
       return res.sendStatus(409);
     if (!Buffer.isBuffer(req.body) || req.body[0] !== 255 || req.body[1] !== 216)
       return res.sendStatus(400);
     const env = process.env.NODE_ENV === "production" ? "production" : "local";
     const key = `question-photos/${env}/${session}/${round}/${randomUUID()}.jpg`;
-    uploading.add(id);
+    uploading.add(lock);
     try {
       const jpeg = await sharp(req.body, { limitInputPixels: 2048 ** 2 })
         .rotate()
@@ -127,19 +131,22 @@ export function photoRouter(sessions: Sessions, now: () => number) {
       if (
         sessions.photoSession(session) !== s ||
         s.game.status !== "playing" ||
-        !s.game.questions.answer(s.game.engine, id, "photo", time)
+        String(s.game.roundId) !== round ||
+        (isFind ? !s.game.canFind : !s.game.questions.answer(s.game.engine, id, "photo", time))
       ) {
         void discard(store, key);
         return res.sendStatus(409);
       }
-      s.photos.set(id, key);
+      const photoId = isFind ? randomUUID() : id;
+      if (isFind) s.game.find = { id: photoId, status: "pending" };
+      s.photos.set(photoId, key);
       s.publish(time);
       res.sendStatus(201);
     } catch {
       void discard(store, key);
       res.sendStatus(503);
     } finally {
-      uploading.delete(id);
+      uploading.delete(lock);
     }
   });
   return router;
