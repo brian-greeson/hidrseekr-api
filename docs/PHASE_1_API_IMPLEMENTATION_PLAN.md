@@ -1,6 +1,6 @@
 # HidrSeekr · Phase 1 API implementation plan
 
-Build an in-memory WebSocket relay for the [two-phone field test](../../hidrseekr-ios/docs/TWO_PHONE_TEST_PLAN.md). Each session pairs one hider (host) and one seeker. The host runs the game and sends the public map geometry. The seeker sends its position. The API manages connections and validates messages.
+Build an in-memory WebSocket relay for the [two-phone field test](../../TWO_PHONE_TEST_PLAN.md). Each session pairs one hider (host) and one seeker. The host runs the game and sends the public map geometry. The seeker sends its position. The API manages connections and validates messages.
 
 ## 1. Add the relay
 

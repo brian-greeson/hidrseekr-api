@@ -9,7 +9,24 @@ function token() {
   return randomBytes(32).toString("base64url");
 }
 
+export type Summary = {
+  id: string;
+  started: number;
+  ended: number;
+  rounds: number;
+  reason: string;
+  hostMessages: number;
+  seekerMessages: number;
+};
+
 export class Session {
+  started?: number;
+  snapshot?: Message;
+  position?: Message;
+  lastPosition?: number;
+  hostMessages = 0;
+  seekerMessages = 0;
+
   readonly id = randomUUID();
   readonly tokens = { host: token(), seeker: token() };
   pending?: { client: Client; requestId: string; expires: number };
@@ -39,6 +56,50 @@ export class Session {
 }
 
 export class Sessions {
+  private total = 0;
+  constructor(
+    private now = Date.now,
+    private archive?: (game: Summary) => void,
+  ) {}
+
+  overview() {
+    return {
+      total: this.total,
+      games: Array.from(this.sessions.values(), (s) => ({
+        id: s.id,
+        started: s.started,
+        created: s.expires - 120000,
+        round: s.game.roundId,
+        phase: s.snapshot?.phase,
+        status: !s.paired
+          ? s.pending
+            ? "approval"
+            : "pairing"
+          : s.deadline
+            ? "reconnecting"
+            : s.needsState
+              ? "syncing"
+              : s.snapshot?.status,
+        host: s.host?.id,
+        seeker: s.seeker?.id ?? s.pending?.client.id,
+        messages: s.hostMessages + s.seekerMessages,
+      })),
+    };
+  }
+
+  detail(id: string) {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    return { state: s.snapshot, position: s.position, lastPosition: s.lastPosition };
+  }
+
+  stop(id: string) {
+    const s = this.sessions.get(id);
+    if (!s) return false;
+    this.end(s, "left", true);
+    return true;
+  }
+
   private sessions = new Map<string, Session>();
   private codes = new Map<string, Session>();
   private attempts = new Map<string, number[]>();
@@ -51,7 +112,17 @@ export class Sessions {
     for (const c of [client, s.host]) c?.send({ type: "joinClosed", reason, requestId });
   }
 
-  private end(s: Session, reason: string) {
+  private end(s: Session, reason: string, byAdmin = false) {
+    if (s.started !== undefined)
+      this.archive?.({
+        id: s.id,
+        started: s.started,
+        ended: this.now(),
+        rounds: s.game.roundId,
+        reason: byAdmin ? "admin" : reason,
+        hostMessages: s.hostMessages,
+        seekerMessages: s.seekerMessages,
+      });
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);
     for (const c of [s.host, s.pending?.client, s.seeker]) {
@@ -70,6 +141,8 @@ export class Sessions {
     delete c.session;
     if (s.host === c) s.host = undefined;
     else delete s.seeker;
+    delete s.position;
+    delete s.lastPosition;
     s.deadline ??= now + 60000;
     s.needsState = true;
     (s.host ?? s.seeker)?.send({ type: "peerStatus", connected: false });
@@ -176,6 +249,8 @@ export class Sessions {
         s.seeker = s.pending.client;
         delete s.pending;
         s.paired = true;
+        s.started = now;
+        this.total++;
         this.codes.delete(s.code);
         const pair = { type: "paired", sessionId: s.id, roundId: 1, nextSeq: 1 };
         c.send({ ...pair, role: "host" });
@@ -198,6 +273,20 @@ export class Sessions {
           return c.error("syncRequired");
         const error = s.game.accept(c === s.host ? "host" : "seeker", m);
         if (error) return c.error(error);
+        // Keep only the latest validated sample for live inspection, never a trail.
+        const payload = m.payload as Message;
+        if (m.type === "position") {
+          s.seekerMessages++;
+          s.position = payload;
+          s.lastPosition = now;
+        } else {
+          s.hostMessages++;
+          s.snapshot = m.type === "outline" ? { ...s.snapshot, ...payload } : payload;
+          if (m.type === "reset") {
+            delete s.position;
+            delete s.lastPosition;
+          }
+        }
         s.needsState = false;
         return peer.send(m);
       }

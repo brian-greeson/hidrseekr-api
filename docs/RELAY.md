@@ -15,7 +15,7 @@ Use URLSessionWebSocketTask string messages. Each is one UTF-8 JSON object up to
 
 ## Game traffic
 
-Send exactly v, type, sessionId, roundId, seq and payload. Each sender has one increasing integer sequence across all game types, rounds and reconnects. Gaps are OK. Maximum seq is 9007199254740990. Validation failures consume no sequence. Accepted messages go only to the other socket. No acknowledgments, replay or stored shapes.
+Send exactly v, type, sessionId, roundId, seq and payload. Each sender has one increasing integer sequence across all game types, rounds and reconnects. Gaps are OK. Maximum seq is 9007199254740990. Validation failures consume no sequence. Accepted messages go only to the other socket. No acknowledgments or replay. The admin view holds only the latest map and seeker sample in memory, with no coordinate history.
 
 | Type | Required payload |
 | --- | --- |

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { adminRouter } from "./admin.js";
+import { History } from "./history.js";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
 import { createApp } from "./app.js";
@@ -6,6 +9,7 @@ import { Sessions, type Session } from "./sessions.js";
 import { record, type Message } from "./game.js";
 
 export class Client {
+  readonly id = randomUUID();
   session?: Session;
   get open() {
     return this.socket.readyState === WebSocket.OPEN;
@@ -44,14 +48,18 @@ export class Client {
 }
 
 export function createRelayServer(now = Date.now) {
-  const server = createServer(createApp());
+  const clients = new Map<string, Client>();
+  const history = new History(process.env.DATABASE_URL);
+  const sessions = new Sessions(now, (game) => history.save(game));
+  const server = createServer(createApp(adminRouter(sessions, clients, history, now)));
+  server.once("close", () => void history.close());
   const ws = new WebSocketServer({
     noServer: true,
     maxPayload: 32768,
     perMessageDeflate: false,
     autoPong: false,
   });
-  const sessions = new Sessions();
+
   const beats = new Map<WebSocket, { due: number; waiting: boolean }>();
   const timer = setInterval(() => {
     const t = now();
@@ -75,12 +83,14 @@ export function createRelayServer(now = Date.now) {
     }
     ws.handleUpgrade(req, socket, head, (socket) => {
       const client = new Client(socket, req.socket.remoteAddress ?? "unknown");
+      clients.set(client.id, client);
       const beat = { due: now() + 15000, waiting: false };
       beats.set(socket, beat);
       socket.on("pong", () => {
         if (client.allow(now())) beat.waiting = false;
       });
       socket.once("close", () => {
+        clients.delete(client.id);
         beats.delete(socket);
         sessions.disconnect(client, now());
       });

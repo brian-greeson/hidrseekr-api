@@ -9,6 +9,8 @@ let url: string;
 const sockets = new Set<WebSocket>();
 
 beforeEach(async () => {
+  vi.stubEnv("ADMIN_PASSWORD", "test-password");
+  vi.stubEnv("DATABASE_URL", "");
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   time = 100000;
   server = createRelayServer(() => time);
@@ -19,6 +21,7 @@ beforeEach(async () => {
   url = "ws://127.0.0.1:" + addr.port + "/v1/relay";
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const s of sockets) s.terminate();
   sockets.clear();
   vi.useRealTimers();
@@ -405,4 +408,78 @@ test("full snapshots with identical vertices arrive on every status change", asy
     h.send("state", message);
     expect(await j.read("state")).toEqual({ v: 1, type: "state", ...message });
   }
+});
+
+async function admin(body?: object, path = "overview", cookie = "") {
+  return fetch(url.replace("ws://", "http://").replace("/v1/relay", "/admin/") + path, {
+    headers: { "X-Admin": "1", "Content-Type": "application/json", cookie },
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  });
+}
+async function login() {
+  const response = await admin({ password: "test-password" }, "login");
+  expect(response.status).toBe(204);
+  const cookie = response.headers.get("set-cookie")!;
+  expect(cookie).toContain("HttpOnly");
+  expect(cookie).toContain("SameSite=Strict");
+  return cookie.split(";")[0]!;
+}
+
+test("admin requires login, rejects cross-site actions and revokes sessions", async () => {
+  expect((await admin()).status).toBe(401);
+  expect((await admin({ password: "wrong" }, "login")).status).toBe(401);
+  const cookie = await login();
+  expect((await admin(undefined, "overview", cookie)).status).toBe(200);
+  const endpoint = url.replace("ws://", "http://").replace("/v1/relay", "/admin/logout");
+  expect((await fetch(endpoint, { method: "POST", headers: { cookie } })).status).toBe(403);
+  expect((await admin({}, "logout", cookie)).status).toBe(204);
+  expect((await admin(undefined, "overview", cookie)).status).toBe(401);
+  const next = await login();
+  time += 3600001;
+  expect((await admin(undefined, "overview", next)).status).toBe(401);
+});
+
+test("admin login throttles failed attempts", async () => {
+  for (let i = 0; i < 8; i++)
+    expect((await admin({ password: "wrong" }, "login")).status).toBe(401);
+  expect((await admin({ password: "wrong" }, "login")).status).toBe(429);
+  time += 60001;
+  await login();
+});
+
+test("admin shows current game and player details, disconnects clients and ends games", async () => {
+  const cookie = await login();
+  const { h, j, sessionId, token, seekerToken } = await synced();
+  j.send("position", frame(sessionId, position));
+  await h.read("position");
+  const overview = (await (await admin(undefined, "overview", cookie)).json()) as {
+    total: number;
+    clients: unknown[];
+    games: [{ seeker: string }];
+  };
+  expect(overview.total).toBe(1);
+  expect(overview.clients).toHaveLength(2);
+  expect(overview.games[0]).toMatchObject({
+    id: sessionId,
+    status: "playing",
+    phase: "chase",
+    messages: 2,
+  });
+  expect(JSON.stringify(overview)).not.toContain(token);
+  expect(JSON.stringify(overview)).not.toContain(seekerToken);
+  const path = "games/" + sessionId;
+  expect((await admin(undefined, path)).status).toBe(401);
+  const detail = async () => (await admin(undefined, path, cookie)).json();
+  expect(await detail()).toEqual({ state, position, lastPosition: time });
+  const lost = once(j.socket, "close");
+  expect(
+    (await admin({}, "clients/" + overview.games[0].seeker + "/disconnect", cookie)).status,
+  ).toBe(204);
+  await lost;
+  await h.read("peerStatus");
+  expect(await detail()).toEqual({ state });
+  expect((await admin({}, path + "/end", cookie)).status).toBe(204);
+  await h.read("ended");
+  expect((await admin(undefined, path, cookie)).status).toBe(404);
+  expect((await admin(undefined, "database", cookie)).status).toBe(200);
 });
