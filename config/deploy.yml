@@ -51,12 +51,7 @@ builder:
 env:
   clear:
     NODE_ENV: production
-  secret:
-    - DATABASE_URL
-    - JWT_SECRET
-    - APPLE_CLIENT_IDS
-    - INVITE_BASE_URL
-    - PORT
+    PORT: "3000"
 
 # Aliases are triggered with "bin/kamal <alias>". You can overwrite arguments on invocation:
 # "bin/kamal app logs -r job" will tail logs from the first server in the job section.

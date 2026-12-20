@@ -1,14 +1,10 @@
-import { createServer } from "node:http";
 import { createApp } from "./app.js";
-import { config } from "./config.js";
-// import { attachRealtimeServer } from "./realtime/realtimeServer.js";
-// import { startScheduler } from "./services/scheduler.js";
 
-const app = createApp();
-const server = createServer(app);
-// attachRealtimeServer(server);
-// startScheduler();
+const port = Number(process.env.PORT ?? 3000);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error("PORT must be an integer between 1 and 65535");
+}
 
-server.listen(config.port, () => {
-  console.log(`HidrSeekr API listening on :${config.port}`);
+createApp().listen(port, () => {
+  console.log(`HidrSeekr API listening on port ${port}`);
 });
