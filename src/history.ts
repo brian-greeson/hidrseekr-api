@@ -3,17 +3,6 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import type { Summary } from "./sessions.js";
 
-const legacy = {
-  players:
-    "player_id apple_subject display_name avatar_url notification_preferences email created_at updated_at last_login",
-  player_passwords: "player_id password created_at updated_at",
-  app_sessions: "session_id player_id expires_at created_at",
-  game_members: "game_id player_id joined_at",
-  games:
-    "game_id title invite_code invite_token invite_link host_id state currentRoundId game_end game_start rules rules_schema created_at updated_at location",
-  rounds: "game_id hider_id hider_score round_start round_end created_at updated_at",
-  migration_locks: "id note",
-};
 const current = {
   phase1_games: "id started ended rounds reason",
   phase1_players: "game_id role messages",
@@ -35,11 +24,8 @@ async function detect(db: NodePgDatabase) {
         v.split(" ").every((col) => cols.includes(col))
       );
     });
-  const hasOld = Object.keys(legacy).some((k) => names.has(k));
-  const hasNew = Object.keys(current).some((k) => names.has(k));
-  if (!hasNew && matches(legacy)) return "legacy";
-  if (!hasOld && matches(current)) return "ready";
-  if (!hasOld && !hasNew && [...names.keys()].every((k) => k === "spatial_ref_sys")) return "empty";
+  if (matches(current)) return "ready";
+  if (!Object.keys(current).some((k) => names.has(k))) return "empty";
   return "unknown";
 }
 
@@ -65,8 +51,7 @@ export class History {
   async inspect(table: string, page: number) {
     if (!this.db) return { status: "unconfigured" };
     const status = await detect(this.db);
-    if (status !== "ready")
-      return { status, tables: status === "legacy" ? Object.keys(legacy) : [] };
+    if (status !== "ready") return { status };
     const source = table === "players" ? sql`public.phase1_players` : sql`public.phase1_games`;
     const order = table === "players" ? sql`game_id, role` : sql`ended DESC,id`;
     const result = await this.db.execute(
@@ -84,18 +69,11 @@ export class History {
     };
   }
 
-  async setup(expected: "legacy" | "empty") {
+  async setup() {
     if (!this.db) return false;
     return this.db.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(17353214)`);
-      if ((await detect(tx)) !== expected) return false;
-      if (expected === "legacy") {
-        await tx.execute(sql`LOCK TABLE public.app_sessions,public.player_passwords,public.game_members,
-          public.games,public.rounds,public.players,public.migration_locks IN ACCESS EXCLUSIVE MODE`);
-        if ((await detect(tx)) !== "legacy") return false;
-        await tx.execute(sql`DROP TABLE public.app_sessions,public.player_passwords,public.game_members,
-          public.games,public.rounds,public.players,public.migration_locks RESTRICT`);
-      }
+      if ((await detect(tx)) !== "empty") return false;
       await tx.execute(sql`CREATE TABLE public.phase1_games (
         id uuid PRIMARY KEY, started timestamptz NOT NULL, ended timestamptz NOT NULL,
         rounds integer NOT NULL, reason text NOT NULL)`);

@@ -129,7 +129,16 @@ function dashboard(data, tab) {
     )
   );
 }
-function details(g, { state: s, position: p, lastPosition }, now) {
+function details(g, { state: s, host, seeker, distanceM, triggerM }) {
+  const meters = (n) => (n == null ? "—" : n.toFixed(1) + " m");
+  const report = (p) =>
+    [
+      esc(p.source),
+      p.valid ? p.point.map(meters).join(", ") : esc(p.issue),
+      p.ageMs == null ? "" : (p.ageMs / 1000).toFixed(1) + " s ago · ±" + meters(p.accuracyM),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const rows = {
     Status: badge(g.status),
     Round: g.round,
@@ -138,9 +147,11 @@ function details(g, { state: s, position: p, lastPosition }, now) {
     Seeker: short(g.seeker),
     "Game messages": g.messages,
     "Map center": esc(s?.center?.join(", ")),
-    "Seeker (east, south)": p?.valid ? esc(p.point.join(", ")) + " m" : esc(p?.reason),
-    Accuracy: p?.valid ? esc(p.accuracyM) + " m" : "—",
-    "Last report": lastPosition ? duration(now - lastPosition) + " ago" : "—",
+    "Hider (east, south)": report(host),
+    "Seeker (east, south)": report(seeker),
+    Separation: meters(distanceM),
+    "Trigger radius": meters(triggerM),
+    "Pause reason": esc(s.reason ?? "—"),
   };
   const polygon = s?.points.length
     ? `<polygon points="${s.points.map((v) => v.join(",")).join(" ")}" fill="#d6edff" stroke="#1160c3" stroke-width="6"/>`
@@ -148,21 +159,21 @@ function details(g, { state: s, position: p, lastPosition }, now) {
   const zone = s?.zone
     ? `<circle cx="${s.zone.center[0]}" cy="${s.zone.center[1]}" r="${s.zone.radiusM}" fill="none" stroke="#c37400" stroke-width="8"/>`
     : "";
-  const dot = p?.valid
-    ? `<circle cx="${p.point[0]}" cy="${p.point[1]}" r="24" stroke="white" stroke-width="7" fill="#ef4438"/>`
-    : "";
+  const marker = (p, color) =>
+    p.valid
+      ? `<circle cx="${p.point[0]}" cy="${p.point[1]}" r="21" stroke="white" stroke-width="6" fill="${color}"/>`
+      : "";
+  const dot = marker(seeker, "#ef4438") + marker(host, "#7e35ce");
   const map = s
     ? `<svg class="map" viewBox="-804.672 -804.672 1609.344 1609.344"><defs><pattern id="grid" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M100 0H0V100" fill="none" stroke="#becfea" stroke-width="3"/></pattern></defs><rect x="-805" y="-805" width="1610" height="1610" fill="url(#grid)"/>${polygon}${zone}${dot}</svg>`
     : empty("Waiting for state", "The host has not sent a map yet.");
-  return `<a href="#games">← All games</a><div class="split">${panel("Latest map", "<small>1 mile · North up</small>", map + '<p class="pad">Blue = clear area · Red = last seeker fix · Gold = Endgame zone</p>')}<article class="pad"><h2>Game ${short(g.id)}</h2><dl>${Object.entries(
+  return `<a href="#games">← All games</a><div class="split">${panel("Latest map", "<small>1 mile · North up</small>", map + '<p class="pad">Blue = clear area · Purple = hider · Red = seeker · Gold = Endgame zone</p>')}<article class="pad"><h2>Game ${short(g.id)}</h2><dl>${Object.entries(
     rows,
   )
     .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`)
     .join("")}</dl>${action("end", g.id, "End game")}</article></div>`;
 }
 function database(d, kind, page) {
-  if (d.status === "legacy")
-    return `<article class="pad warning"><h2>Previous game database detected</h2><p>These tables belong to the earlier game. Resetting permanently deletes their data and creates empty Phase 1 game and player history.</p><p><code>${d.tables.join(", ")}</code></p>${action("legacy", "", "Reset legacy database")}</article>`;
   if (d.status === "empty")
     return '<article class="pad"><h2>Empty database</h2><p>Create game and player history tables for completed sessions.</p><button data-action="empty">Create Phase 1 tables</button></article>';
   if (d.status !== "ready")
@@ -268,11 +279,8 @@ $("content").onclick = (e) => {
   const button = e.target.closest("[data-action]");
   if (!button) return;
   const { action, id } = button.dataset;
-  const setup = ["legacy", "empty"].includes(action);
-  const reset = action === "legacy";
+  const setup = action === "empty";
   const description = {
-    legacy:
-      "Permanently delete all data in the seven listed legacy tables and create new game and player tables. Back up anything you need first. This cannot be undone.",
     empty: "Create two empty tables for game and player history.",
     disconnect:
       "Close this connection. A paired phone can reconnect within 60 seconds. Disconnecting a waiting host closes its session.",
@@ -284,25 +292,18 @@ $("content").onclick = (e) => {
       : action === "end"
         ? "games/" + id + "/end"
         : "clients/" + id + "/disconnect",
-    body: setup ? { mode: action, confirm: reset ? "RESET" : "CREATE" } : {},
-    reset,
+    body: setup ? { confirm: "CREATE" } : {},
   };
   $("question").textContent = button.textContent + "?";
   $("description").textContent = description[action];
-  $("answer").value = "";
-  $("challenge").hidden = !reset;
   $("proceed").textContent = button.textContent;
-  $("proceed").disabled = reset;
+  $("proceed").disabled = false;
   dialog.showModal();
-  if (reset) $("answer").focus();
-};
-$("answer").oninput = () => {
-  $("proceed").disabled = $("answer").value !== "RESET";
 };
 $("cancel").onclick = () => dialog.close();
 $("confirmation").onsubmit = async (e) => {
   e.preventDefault();
-  if (pending.reset && $("answer").value !== "RESET") return;
+
   $("proceed").disabled = true;
   try {
     await api(pending.path, pending.body);

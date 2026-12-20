@@ -11,6 +11,7 @@ import { record, type Message } from "./game.js";
 export class Client {
   readonly id = randomUUID();
   session?: Session;
+  transit = 0;
   get open() {
     return this.socket.readyState === WebSocket.OPEN;
   }
@@ -33,7 +34,7 @@ export class Client {
   }
 
   send(message: Message) {
-    const data = JSON.stringify({ v: 1, ...message });
+    const data = JSON.stringify(message);
     if (this.socket.readyState !== WebSocket.OPEN) return;
     if (this.socket.bufferedAmount + Buffer.byteLength(data) > 65536) {
       this.socket.terminate();
@@ -47,7 +48,7 @@ export class Client {
   }
 }
 
-export function createRelayServer(now = Date.now) {
+export function createRelayServer(now = () => performance.timeOrigin + performance.now()) {
   const clients = new Map<string, Client>();
   const history = new History(process.env.DATABASE_URL);
   const sessions = new Sessions(now, (game) => history.save(game));
@@ -64,6 +65,7 @@ export function createRelayServer(now = Date.now) {
   const timer = setInterval(() => {
     const t = now();
     sessions.expire(t);
+    sessions.tick(t);
     for (const [socket, beat] of beats) {
       if (socket.readyState !== WebSocket.OPEN || t < beat.due) continue;
       if (beat.waiting) socket.terminate();
@@ -73,11 +75,11 @@ export function createRelayServer(now = Date.now) {
         socket.ping();
       }
     }
-  }, 500).unref();
+  }, 50).unref();
   server.once("close", () => clearInterval(timer));
   server.on("upgrade", (req, socket, head) => {
-    if (req.url !== "/v1/relay" || ws.clients.size >= 128) {
-      const status = req.url === "/v1/relay" ? "503 Service Unavailable" : "404 Not Found";
+    if (req.url !== "/relay" || ws.clients.size >= 128) {
+      const status = req.url === "/relay" ? "503 Service Unavailable" : "404 Not Found";
       socket.end("HTTP/1.1 " + status + "\r\nConnection: close\r\n\r\n");
       return;
     }
@@ -87,7 +89,10 @@ export function createRelayServer(now = Date.now) {
       const beat = { due: now() + 15000, waiting: false };
       beats.set(socket, beat);
       socket.on("pong", () => {
-        if (client.allow(now())) beat.waiting = false;
+        if (client.allow(now()) && beat.waiting) {
+          client.transit = Math.max(0, (now() - beat.due + 15000) / 2);
+          beat.waiting = false;
+        }
       });
       socket.once("close", () => {
         clients.delete(client.id);
@@ -108,7 +113,6 @@ export function createRelayServer(now = Date.now) {
           return client.error("invalidJson");
         }
         if (!record(m) || typeof m.type !== "string") return client.error("invalidMessage");
-        if (m.v !== 1) return client.error("unsupportedVersion");
         sessions.handle(client, m, now());
       });
     });

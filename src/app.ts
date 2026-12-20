@@ -4,7 +4,7 @@ export function createApp(admin?: express.Router) {
   const app = express();
   app.disable("x-powered-by");
 
-  app.get(["/up", "/v1/up"], (_req, res) => {
+  app.get("/up", (_req, res) => {
     res.json({ ok: true });
   });
 

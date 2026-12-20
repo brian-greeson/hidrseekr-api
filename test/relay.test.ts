@@ -18,7 +18,7 @@ beforeEach(async () => {
   await once(server, "listening");
   const addr = server.address();
   if (!addr || typeof addr === "string") throw Error();
-  url = "ws://127.0.0.1:" + addr.port + "/v1/relay";
+  url = "ws://127.0.0.1:" + addr.port + "/relay";
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -39,15 +39,15 @@ async function phone() {
       return JSON.parse((await inbox.next()).value![0]!.toString());
     },
     send(type: string, fields = {}) {
-      socket.send(JSON.stringify({ v: 1, type, ...fields }));
+      socket.send(JSON.stringify({ type, ...fields }));
     },
     async read(type: string) {
       const m = JSON.parse((await inbox.next()).value![0]!.toString());
-      expect(m).toMatchObject({ v: 1, type });
+      expect(m).toMatchObject({ type });
       return m;
     },
     async error(code: string) {
-      expect(await this.read("error")).toEqual({ v: 1, type: "error", code });
+      expect(await this.read("error")).toEqual({ type: "error", code });
     },
   };
 }
@@ -59,7 +59,7 @@ test("rejects bad envelopes without echoing data and caps incoming bytes", async
   p.socket.send(Buffer.from("secret"));
   await p.error("binary");
   p.send("create", { v: 2 });
-  await p.error("unsupportedVersion");
+  await p.error("invalidMessage");
   p.socket.send(" ".repeat(32766) + "{}");
   await p.error("invalidMessage");
   p.socket.send("x".repeat(32769));
@@ -90,14 +90,14 @@ async function pair() {
   const j = await phone();
   j.send("join", { code });
   const { requestId } = await j.read("pending");
-  expect(await h.read("joinRequested")).toEqual({ v: 1, type: "joinRequested", requestId });
+  expect(await h.read("joinRequested")).toEqual({ type: "joinRequested", requestId });
   h.send("decide", { requestId, approve: true });
-  const base = { v: 1, type: "paired", sessionId, roundId: 1, nextSeq: 1 };
+  const base = { type: "paired", sessionId, roundId: 1, nextSeq: 1 };
   expect(await h.read("paired")).toEqual({ ...base, role: "host" });
   const result = await j.read("paired");
   expect(result).toEqual({ ...base, role: "seeker", token: expect.any(String) });
   expect(result.token).not.toBe(host.token);
-  await h.read("syncRequired");
+  await maps(h, j);
   return { ...host, j, seekerToken: result.token };
 }
 
@@ -153,161 +153,128 @@ test("code expiry cuts pending short and join limits survive socket changes", as
   for (const p of [h, j]) expect((await p.read("ended")).reason).toBe("codeExpired");
 });
 
-const outline = { phase: "chase", status: "playing", zone: null, points: [], snap: true };
-const state = {
-  ...outline,
-  center: [40, -110],
-  sideM: 1609.344,
-  hostReady: true,
-  seekerReady: true,
-};
-const position = {
-  valid: true,
-  point: [804.672, -804.672],
-  source: "gps",
-  accuracyM: 20,
-  ageMs: 3000,
-};
 function frame(sessionId: string, payload: unknown, seq = 1, roundId = 1) {
   return { sessionId, payload, seq, roundId };
 }
+type Phone = Awaited<ReturnType<typeof phone>>;
+async function maps(h: Phone, j: Phone) {
+  const a = await h.read("state"),
+    b = await j.read("state");
+  expect(a.seq).toBe(b.seq);
+  expect(a.payload.points).toEqual(b.payload.points);
+  expect(a.payload.zone).toEqual(b.payload.zone);
+  expect(a.payload.seeker).toEqual(b.payload.own);
+  expect(
+    Object.keys(b.payload).every((k) =>
+      [
+        "accepted",
+        "center",
+        "sideM",
+        "status",
+        "phase",
+        "zone",
+        "hostReady",
+        "seekerReady",
+        "reason",
+        "points",
+        "snap",
+        "own",
+        "source",
+        "issue",
+      ].includes(k),
+    ),
+  ).toBe(true);
+  return a.payload;
+}
+const manual = { action: "source", source: "Manual" };
 async function synced() {
   const p = await pair();
-  p.h.send("state", frame(p.sessionId, state));
-  expect((await p.j.read("state")).payload).toEqual(state);
+  const { h, j, sessionId } = p;
+  for (const c of [h, j]) {
+    c.send("input", frame(sessionId, manual));
+    await maps(h, j);
+  }
+  h.send("input", frame(sessionId, { action: "start" }, 2));
+  expect((await maps(h, j)).status).toEqual("playing");
   return p;
 }
 
-test("two isolated pairs, role restrictions, ordered exterior vertices and quiet state", async () => {
-  const { h, j, sessionId: id } = await synced();
-  const b = await synced();
-  h.send("outline", frame(b.sessionId, outline, 2));
-  await h.error("wrongSession");
-  j.send("state", frame(id, state));
+test("two games isolate roles, accept only input and reject stale data", async () => {
+  const { h, j, sessionId } = await synced();
+  const other = await synced();
+  other.j.send("input", frame(sessionId, manual, 2));
+  await other.j.error("wrongSession");
+  h.send("state", frame(sessionId, {}, 3));
+  await h.error("unknownType");
+  j.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 2));
   await j.error("unauthorized");
-  h.send("position", frame(id, position, 2));
-  await h.error("unauthorized");
-  let seq = 2;
-  for (const n of [128, 129, 161]) {
-    const payload = {
-      ...outline,
-      phase: "endgame",
-      zone: { center: [0, 0], radiusM: 150 },
-      points: Array.from({ length: n }, (_, i) => [i, 1000 - i]),
-    };
-    const message = frame(id, payload, seq++);
-    h.send("outline", message);
-    expect(await j.read("outline")).toEqual({ v: 1, type: "outline", ...message });
-  }
-  time += 5000;
-  for (const p of [{ h, j, sessionId: id }, b]) {
-    p.j.send("position", frame(p.sessionId, position));
-    expect((await p.h.read("position")).sessionId).toBe(p.sessionId);
-    p.h.send("state", frame(p.sessionId, state, 6));
-    expect((await p.j.read("state")).sessionId).toBe(p.sessionId);
-  }
-});
-
-test("rejects private or malformed fields before forwarding or advancing", async () => {
-  const { h, j, sessionId: id } = await synced();
-  const ring = { phase: "endgame", points: Array(128).fill([0, 0]) };
-  for (const patch of [
-    { route: [] },
-    { seed: 42 },
-    { hostFix: [0, 0] },
-    { triggerRing: {} },
-    { settings: {} },
-    { center: [91, 0] },
-    { sideM: 1 },
-    { points: [[1, 2]] },
-    { snap: 1 },
-    { zone: {} },
-    { ...ring, zone: { center: [0, 0], radiusM: 1, secret: 1 } },
-    { ...ring, zone: { center: [805, 0], radiusM: 1 } },
-    { ...ring, zone: { center: [0, 0], radiusM: 0 } },
-    { points: Array(128).fill([1, 2, 3]) },
-  ]) {
-    h.send("state", frame(id, { ...state, ...patch }, 2));
-    await h.error("invalidPayload");
-  }
-  h.send("state", { ...frame(id, state, 2), private: true });
-  await h.error("invalidMessage");
-  h.send("state", frame(id, state, 2));
-  expect((await j.read("state")).seq).toBe(2);
-  for (const patch of [
-    { ageMs: 3001 },
-    { ageMs: -1 },
-    { accuracyM: 0 },
-    { accuracyM: 21 },
-    { point: [805, 0] },
-    { source: "manual" },
-    { valid: false },
-    { source: "auto" },
-  ]) {
-    j.send("position", frame(id, { ...position, ...patch }));
-    await j.error("invalidPayload");
-  }
-  for (const [i, payload] of [
-    { ...position, source: "manual", ageMs: 0, accuracyM: 0 },
-    { valid: false, reason: "stale" },
-  ].entries()) {
-    j.send("position", frame(id, payload, i + 1));
-    expect((await h.read("position")).payload).toEqual(payload);
-  }
-});
-
-test("reset advances exactly one round while retaining sender counters", async () => {
-  const { h, j, sessionId: id } = await synced();
-  h.send("reset", frame(id, state, 2, 3));
-  await h.error("wrongRound");
-  h.send("reset", frame(id, state, 2, 2));
-  await h.error("invalidPayload");
-  h.send("reset", frame(id, { ...state, status: "waiting" }, 2, 2));
-  await j.read("reset");
-  j.send("position", frame(id, position));
+  j.send(
+    "input",
+    frame(sessionId, { action: "manual", point: [0, 0], ended: true, hider: [1, 2] }, 2),
+  );
+  await j.error("invalidPayload");
+  j.send("input", frame(sessionId, manual, 1));
+  await j.error("invalidSequence");
+  h.send("input", frame(sessionId, { action: "reset" }, 3));
+  expect((await maps(h, j)).status).toBe("waiting");
+  j.send("input", frame(sessionId, manual, 2));
   await j.error("wrongRound");
-  h.send("outline", frame(id, outline, 2, 2));
-  await h.error("invalidSequence");
-  h.send("outline", frame(id, outline, 4, 2));
-  expect((await j.read("outline")).seq).toBe(4);
+  other.h.send("input", frame(other.sessionId, { action: "pause" }, 3));
+  expect((await maps(other.h, other.j)).status).toBe("paused");
 });
-
-test("both directions wait for sync, reconnect preserves role and next sequence", async () => {
-  const { h, j, sessionId, token, seekerToken } = await pair();
-  j.send("position", frame(sessionId, position));
-  await j.error("syncRequired");
-  h.send("outline", frame(sessionId, outline));
-  await h.error("syncRequired");
-  h.send("state", frame(sessionId, state));
-  await j.read("state");
+test("both GPS streams expire independently of heartbeat, resume without a phantom crossing", async () => {
+  const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
+  const { h, j, sessionId } = await pair();
+  h.send("input", frame(sessionId, f.hostGPS.payload));
+  await maps(h, j);
+  j.send("input", frame(sessionId, f.seekerGPS.payload));
+  expect(await maps(h, j)).toEqual(f.hostReady.payload);
+  h.send("input", frame(sessionId, { action: "start" }, 2));
+  await maps(h, j);
+  h.send("input", frame(sessionId, f.hostGPS.payload, 3));
+  await h.error("oldFix");
+  time += 3001;
+  h.send("ping", { nonce: "a" });
+  await h.read("pong");
+  vi.advanceTimersByTime(50);
+  expect((await maps(h, j)).status).toBe("paused");
+  const gps = { ...f.hostGPS.payload, capturedMs: f.hostGPS.payload.capturedMs + 4000 };
+  h.send("input", frame(sessionId, gps, 3));
+  await maps(h, j);
+  j.send("input", frame(sessionId, { ...gps, coordinate: [45.52, -122.624] }, 2));
+  expect(await maps(h, j)).toMatchObject({ status: "playing", phase: "chase" });
+  j.send(
+    "input",
+    frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 1000, accuracyM: 21 }, 3),
+  );
+  expect((await maps(h, j)).status).toBe("paused");
+  h.send("input", frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 2000 }, 4));
+  await maps(h, j);
+  j.send("input", frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 2000 }, 4));
+  expect(await maps(h, j)).toMatchObject({ phase: "endgame", zone: { center: [0, 0] } });
+});
+test("contact and exterior maps are immediate, pause and reconnection require fresh sources", async () => {
+  const { h, j, sessionId, seekerToken } = await synced();
+  j.send("input", frame(sessionId, { action: "manual", point: [-440, -460], ended: true }, 2));
+  expect((await maps(h, j)).phase).toBe("endgame");
+  h.send("input", frame(sessionId, { action: "manual", point: [-363, -460], ended: true }, 3));
+  expect((await maps(h, j)).points.length).toBe(161);
+  h.send("input", frame(sessionId, { action: "pause" }, 4));
+  await maps(h, j);
+  j.socket.terminate();
+  await h.read("peerStatus");
   const r = await phone();
-  r.send("resume", { sessionId, token: "bad" });
-  await r.error("invalidResume");
-  r.send("resume", { sessionId, token });
-  await r.error("roleOccupied");
-  h.socket.terminate();
-  expect((await j.read("peerStatus")).connected).toBe(false);
-  j.send("position", frame(sessionId, position));
-  await j.error("peerOffline");
-  time += 59999;
-  r.send("resume", { sessionId, token });
-  expect(await r.read("resumed")).toMatchObject({ role: "host", nextSeq: 2, peerConnected: true });
-  expect((await j.read("peerStatus")).connected).toBe(true);
-  await r.read("syncRequired");
-  r.send("outline", frame(sessionId, outline, 2));
-  await r.error("syncRequired");
-  r.send("state", frame(sessionId, state, 1));
-  await r.error("invalidSequence");
-  r.send("reset", frame(sessionId, { ...state, status: "waiting" }, 2, 2));
-  await j.read("reset");
-  time += 2000;
-  j.send("leave");
-  for (const p of [j, r]) expect((await p.read("ended")).reason).toBe("left");
-  const other = await phone();
-  other.send("resume", { sessionId, token: seekerToken });
-  await other.error("invalidResume");
+  r.send("resume", { sessionId, token: seekerToken });
+  expect((await r.read("resumed")).nextSeq).toBe(3);
+  await h.read("peerStatus");
+  expect(await maps(h, r)).toMatchObject({ hostReady: false, seekerReady: false });
+  h.send("input", frame(sessionId, manual, 5));
+  await maps(h, r);
+  r.send("input", frame(sessionId, manual, 3));
+  expect((await maps(h, r)).status).toBe("paused");
+  h.send("input", frame(sessionId, { action: "continue" }, 6));
+  expect((await maps(h, r)).status).toBe("playing");
 });
-
 test("first loss fixes deadline even if both drop and one returns", async () => {
   const { h, j, sessionId, seekerToken } = await synced();
   j.socket.terminate();
@@ -326,7 +293,7 @@ test("first loss fixes deadline even if both drop and one returns", async () => 
 test("nonce stays local and missed protocol pong terminates dead socket", async () => {
   const p = await phone();
   p.send("ping", { nonce: "1" });
-  expect(await p.read("pong")).toEqual({ v: 1, type: "pong", nonce: "1" });
+  expect(await p.read("pong")).toEqual({ type: "pong", nonce: "1" });
   const dead = new WebSocket(url, { autoPong: false });
   sockets.add(dead);
   await once(dead, "open");
@@ -352,17 +319,6 @@ test("pending disconnect releases the slot and cannot terminate the host session
   replacement.send("join", { code });
   await replacement.read("pending");
   await h.read("joinRequested");
-});
-
-test("Swift fixture messages round trip without field changes", async () => {
-  const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
-  const { h, j, sessionId } = await pair();
-  for (const m of [f.state, f.outline, f.position, f.invalid, f.endgame, f.reset]) {
-    const [sender, receiver] = m.type === "position" ? [j, h] : [h, j];
-    const expected = { ...m, sessionId };
-    sender.send(m.type, expected);
-    expect(await receiver.read(m.type)).toEqual(expected);
-  }
 });
 
 test("quiet pairing survives heartbeats and expires without new requests", async () => {
@@ -401,17 +357,8 @@ test("slow receiver is disconnected before buffering more snapshots", async () =
   expect(p.socket.readyState).toBe(WebSocket.CLOSING);
 });
 
-test("full snapshots with identical vertices arrive on every status change", async () => {
-  const { h, j, sessionId } = await synced();
-  for (const [i, status] of ["paused", "playing", "playing"].entries()) {
-    const message = frame(sessionId, { ...state, status }, i + 2);
-    h.send("state", message);
-    expect(await j.read("state")).toEqual({ v: 1, type: "state", ...message });
-  }
-});
-
 async function admin(body?: object, path = "overview", cookie = "") {
-  return fetch(url.replace("ws://", "http://").replace("/v1/relay", "/admin/") + path, {
+  return fetch(url.replace("ws://", "http://").replace("/relay", "/admin/") + path, {
     headers: { "X-Admin": "1", "Content-Type": "application/json", cookie },
     ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
   });
@@ -430,7 +377,7 @@ test("admin requires login, rejects cross-site actions and revokes sessions", as
   expect((await admin({ password: "wrong" }, "login")).status).toBe(401);
   const cookie = await login();
   expect((await admin(undefined, "overview", cookie)).status).toBe(200);
-  const endpoint = url.replace("ws://", "http://").replace("/v1/relay", "/admin/logout");
+  const endpoint = url.replace("ws://", "http://").replace("/relay", "/admin/logout");
   expect((await fetch(endpoint, { method: "POST", headers: { cookie } })).status).toBe(403);
   expect((await admin({}, "logout", cookie)).status).toBe(204);
   expect((await admin(undefined, "overview", cookie)).status).toBe(401);
@@ -450,8 +397,7 @@ test("admin login throttles failed attempts", async () => {
 test("admin shows current game and player details, disconnects clients and ends games", async () => {
   const cookie = await login();
   const { h, j, sessionId, token, seekerToken } = await synced();
-  j.send("position", frame(sessionId, position));
-  await h.read("position");
+
   const overview = (await (await admin(undefined, "overview", cookie)).json()) as {
     total: number;
     clients: unknown[];
@@ -463,23 +409,45 @@ test("admin shows current game and player details, disconnects clients and ends 
     id: sessionId,
     status: "playing",
     phase: "chase",
-    messages: 2,
+    messages: 3,
   });
   expect(JSON.stringify(overview)).not.toContain(token);
   expect(JSON.stringify(overview)).not.toContain(seekerToken);
   const path = "games/" + sessionId;
   expect((await admin(undefined, path)).status).toBe(401);
   const detail = async () => (await admin(undefined, path, cookie)).json();
-  expect(await detail()).toEqual({ state, position, lastPosition: time });
+  expect(await detail()).toMatchObject({
+    host: { valid: true, source: "Manual" },
+    seeker: { valid: true },
+    triggerM: 76.2,
+  });
   const lost = once(j.socket, "close");
   expect(
     (await admin({}, "clients/" + overview.games[0].seeker + "/disconnect", cookie)).status,
   ).toBe(204);
   await lost;
   await h.read("peerStatus");
-  expect(await detail()).toEqual({ state });
+  expect(await detail()).toMatchObject({ host: { valid: false }, seeker: { valid: false } });
   expect((await admin({}, path + "/end", cookie)).status).toBe(204);
   await h.read("ended");
   expect((await admin(undefined, path, cookie)).status).toBe(404);
   expect((await admin(undefined, "database", cookie)).status).toBe(200);
+});
+
+test("reset cannot make a backgrounded Manual player ready before foreground confirmation", async () => {
+  const { h, j, sessionId } = await synced();
+  j.send("input", frame(sessionId, { action: "invalid", reason: "background" }, 2));
+  expect(await maps(h, j)).toMatchObject({ status: "paused", seekerReady: false });
+  h.send("input", frame(sessionId, { action: "reset" }, 3));
+  expect(await maps(h, j)).toMatchObject({
+    status: "waiting",
+    hostReady: true,
+    seekerReady: false,
+  });
+  h.send("input", frame(sessionId, { action: "start" }, 4, 2));
+  await h.error("notReady");
+  j.send("input", frame(sessionId, manual, 3, 2));
+  expect(await maps(h, j)).toMatchObject({ status: "waiting", seekerReady: true });
+  h.send("input", frame(sessionId, { action: "start" }, 5, 2));
+  expect((await maps(h, j)).status).toBe("playing");
 });

@@ -3,7 +3,7 @@ import type { Client } from "./relay.js";
 
 import { Game, exact, type Message } from "./game.js";
 function fields(m: Message, ...keys: string[]) {
-  return exact(m, "v", "type", ...keys);
+  return exact(m, "type", ...keys);
 }
 function token() {
   return randomBytes(32).toString("base64url");
@@ -21,9 +21,6 @@ export type Summary = {
 
 export class Session {
   started?: number;
-  snapshot?: Message;
-  position?: Message;
-  lastPosition?: number;
   hostMessages = 0;
   seekerMessages = 0;
 
@@ -32,19 +29,14 @@ export class Session {
   pending?: { client: Client; requestId: string; expires: number };
   seeker?: Client;
   paired = false;
-  needsState = true;
+
   deadline?: number;
 
-  sync() {
-    if (!this.host?.open || !this.seeker?.open) return;
+  publish(now: number, force = false) {
+    if (!this.paired || !this.host?.open || !this.seeker?.open) return;
     delete this.deadline;
-    this.needsState = true;
-    this.host.send({
-      type: "syncRequired",
-      sessionId: this.id,
-      roundId: this.game.roundId,
-      nextSeq: this.game.next.host,
-    });
+    this.game.tick(now);
+    this.game.publish(now, this.id, (role, msg) => this[role]?.send(msg), force);
   }
 
   readonly game = new Game();
@@ -70,16 +62,14 @@ export class Sessions {
         started: s.started,
         created: s.expires - 120000,
         round: s.game.roundId,
-        phase: s.snapshot?.phase,
+        phase: s.game.engine.phase,
         status: !s.paired
           ? s.pending
             ? "approval"
             : "pairing"
           : s.deadline
             ? "reconnecting"
-            : s.needsState
-              ? "syncing"
-              : s.snapshot?.status,
+            : s.game.status,
         host: s.host?.id,
         seeker: s.seeker?.id ?? s.pending?.client.id,
         messages: s.hostMessages + s.seekerMessages,
@@ -90,7 +80,7 @@ export class Sessions {
   detail(id: string) {
     const s = this.sessions.get(id);
     if (!s) return;
-    return { state: s.snapshot, position: s.position, lastPosition: s.lastPosition };
+    return s.game.detail(this.now());
   }
 
   stop(id: string) {
@@ -141,11 +131,14 @@ export class Sessions {
     delete c.session;
     if (s.host === c) s.host = undefined;
     else delete s.seeker;
-    delete s.position;
-    delete s.lastPosition;
+    s.game.interrupt();
     s.deadline ??= now + 60000;
-    s.needsState = true;
+
     (s.host ?? s.seeker)?.send({ type: "peerStatus", connected: false });
+  }
+
+  tick(now: number) {
+    for (const s of this.sessions.values()) s.publish(now);
   }
 
   expire(now: number) {
@@ -202,7 +195,7 @@ export class Sessions {
           peerConnected: peer?.open ?? false,
         });
         peer?.send({ type: "peerStatus", connected: true });
-        return target.sync();
+        return target.publish(now, true);
       }
       case "create": {
         if (!fields(m)) return c.error("invalidMessage");
@@ -255,40 +248,22 @@ export class Sessions {
         const pair = { type: "paired", sessionId: s.id, roundId: 1, nextSeq: 1 };
         c.send({ ...pair, role: "host" });
         s.seeker.send({ ...pair, role: "seeker", token: s.tokens.seeker });
-        return s.sync();
+        return s.publish(now, true);
       }
       case "withdraw":
         if (!fields(m)) return c.error("invalidMessage");
         if (!s || s.pending?.client !== c) return c.error("unauthorized");
         return this.withdraw(s, "withdrawn");
-      case "state":
-      case "outline":
-      case "reset":
-      case "position": {
+      case "input": {
         if (!s?.paired) return c.error("unauthorized");
         if (m.sessionId !== s.id) return c.error("wrongSession");
-        const peer = c === s.host ? s.seeker : s.host;
-        if (!peer?.open) return c.error("peerOffline");
-        if (s.needsState && (m.type === "position" || m.type === "outline"))
-          return c.error("syncRequired");
-        const error = s.game.accept(c === s.host ? "host" : "seeker", m);
+        if (!s.host?.open || !s.seeker?.open) return c.error("peerOffline");
+        const role = c === s.host ? "host" : "seeker";
+        const error = s.game.accept(role, m, now, c.transit);
         if (error) return c.error(error);
-        // Keep only the latest validated sample for live inspection, never a trail.
-        const payload = m.payload as Message;
-        if (m.type === "position") {
-          s.seekerMessages++;
-          s.position = payload;
-          s.lastPosition = now;
-        } else {
-          s.hostMessages++;
-          s.snapshot = m.type === "outline" ? { ...s.snapshot, ...payload } : payload;
-          if (m.type === "reset") {
-            delete s.position;
-            delete s.lastPosition;
-          }
-        }
-        s.needsState = false;
-        return peer.send(m);
+        if (role === "host") s.hostMessages++;
+        else s.seekerMessages++;
+        return s.publish(now);
       }
       default:
         return c.error("unknownType");

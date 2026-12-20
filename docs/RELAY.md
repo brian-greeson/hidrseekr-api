@@ -1,59 +1,48 @@
-# Phase 1 relay for iOS
+# Two-phone game protocol
 
-Use Node 25.9.0. Run `npm ci`, `npm run typecheck`, `npm run build` and `npm test`. Run `npm start` for port 3000 or set PORT. For local simulators use `ws://127.0.0.1:3000/v1/relay`. For physical phones use `wss://<host>/v1/relay` behind TLS on one service instance running one process. Check HTTPS /up and /v1/up and test WSS over cellular before field use. Restarting loses all sessions.
+Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simulator loopback `ws://127.0.0.1:3000/relay`. The API is unversioned. Send one UTF-8 JSON object per text message with a string `type`. Do not put credentials in URLs. [Synthetic examples](fixtures/relay.json) are decoded by the Swift tests.
 
-Use URLSessionWebSocketTask string messages. Each is one UTF-8 JSON object up to 32 KiB. Include integer `v` equal to 1 and string `type` on every message. Only the fields listed below are allowed. No credentials in URLs, analytics or logs. Keep each token private to its phone.
+## Pairing and continuity
 
-[relay.json](fixtures/relay.json) is a dictionary of synthetic wire objects. Decode individual values by their type. The keys host and seeker distinguish the two paired replies. Replace placeholder credentials and IDs during live use. Tests send the game fixtures through real sockets.
+- Host sends `create`. Save the `created` response's sessionId, private token and six-character code (including leading zeros). Codes expire after 120 seconds.
+- Seeker sends `join` with code. A single requestId links the seeker's `pending` and host's `joinRequested`. Host sends `decide` with requestId and boolean approve. Seeker may send `withdraw`. Denial, withdrawal or 30-second expiry sends `joinClosed` with reason. The code can still be used until it expires.
+- Approval consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone keeps its own token in memory.
+- Either phone may send `ping` with a nonce of up to 64 characters. Only the sender gets `pong`. Protocol pings check connection health and estimate transit. Neither heartbeat refreshes location.
+- Loss sends `peerStatus` with connected false and freezes play. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
+- Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
 
-## Pairing
+## Player input
 
-1. Host sends `create` with no extra fields. Save `sessionId` and `token` from `created`. Display `code` as a six-digit string, including leading zeros. It lasts 120 seconds.
-2. Seeker sends `join` with `code`. Seeker receives `pending` and host receives `joinRequested` with the same `requestId`. One slot lasts 30 seconds or until code expiry, whichever comes first.
-3. Host sends `decide` with `requestId` and boolean `approve`. Pending seeker may send `withdraw` with no extra fields. Denial, withdrawal or request timeout sends both connected phones `joinClosed` with `requestId` and `reason` of denied, withdrawn or expired. The unexpired code works again.
-4. Approval consumes the code. Both receive `paired` with role (host or seeker), sessionId, roundId 1 and nextSeq 1. Only the seeker reply contains a new token. The host retains its original token. Wait for synchronization as below.
+After synchronization send exactly type `input`, sessionId, roundId, seq and payload. Use one increasing positive safe integer sequence per sender across rounds and reconnects. Gaps are allowed. Only accepted commands consume a sequence. Every payload has an action and only its listed fields. The socket determines the role.
 
-## Game traffic
+| Action | Fields | Who |
+| --- | --- | --- |
+| gps | coordinate [latitude, longitude] in degrees, capturedMs (phone epoch milliseconds), ageMs at send, accuracyM, optional nonnegative speedMps | Both |
+| invalid | reason (noFix, inaccurate, stale, outside, background) | Both |
+| source | source (GPS, Manual or host-only Auto) | Both |
+| manual | point [east, south] in meters, ended boolean | Own manual dot |
+| speed | speed in mph from 0 through 10 | Host |
+| area | center [latitude, longitude] for a new round while waiting | Host |
+| tune | settings as in the host fixture, distances in meters and durations in seconds | Host |
+| phase | mode (Auto, Chase or Endgame) during play | Host |
+| start, pause, continue, reset | No extra fields | Host |
 
-Send exactly v, type, sessionId, roundId, seq and payload. Each sender has one increasing integer sequence across all game types, rounds and reconnects. Gaps are OK. Maximum seq is 9007199254740990. Validation failures consume no sequence. Accepted messages go only to the other socket. No acknowledgments or replay. The admin view holds only the latest map and seeker sample in memory, with no coordinate history.
+Send each new foreground fix once, usually about once a second. Use only valid accuracy through 20 m. Age must be nonnegative and remain within three seconds including transit. Capture order is measured per phone. The server uses elapsed receipt time for expiry. The shared square extends 804.672 m in each direction. Initial GPS centering rounds the host fix to a 0.01° grid. Manually moving the square takes precedence.
 
-| Type | Required payload |
-| --- | --- |
-| Host outline | phase (chase or endgame), status (waiting, playing or paused), zone, points and boolean snap |
-| Host state | All outline fields plus center [latitude, longitude] in degrees, sideM 1609.344 and booleans hostReady and seekerReady |
-| Host reset | Full state for roundId exactly one higher, chase, waiting, zone null and points [] |
-| Seeker position | valid true, point, accuracyM, ageMs and source (gps or manual). Alternatively only valid false and reason (noFix, stale, inaccurate, outside or background) |
+Only the server chooses readiness, phase, locked zone, movement credit and clear geometry. Missing fixes pause the clock. After recovery, the server checks current distance without sweeping a path across the gap. A host pause requires an explicit continue. Reset retains area, sources, pair and tuning and advances roundId once.
 
-Vectors are finite [east, south] meters from the shared origin. Seeker point and zone center are inside ±804.672 on each axis, inclusive. GPS accuracy is greater than 0 through 20 m and age is 0 through 3000 ms. Manual uses zero for both. Send fresh positions around 1 Hz and signal invalidity explicitly.
+## State and privacy
 
-Chase requires explicit null for zone (use encodeNil in Swift). Endgame requires a fixed zone object containing only center and positive radiusM. Send 128, 129 or 161 ordered points, including vertices outside the square. Empty points mean fully clear Chase only. Build a public DTO on the host. Never include the hider fix, moving ring, route, seed or tuning. The shape itself can narrow down the hider's location.
+The server sends `state` with sessionId, roundId, shared increasing seq and a role-specific payload. Each payload contains accepted (last accepted input sequence for this role), status, phase, readiness, pause reason, center, sideM, zone, snap, own dot, source and own issue. Only the host gets seeker, settings, mode, speed and tooClose. No phone supplies an outline. No seeker message includes a private hider fix, trail, seed or moving trigger ring.
 
-The host owns all rules and transitions. Compare geometry before encoding, coalesce to about 4 Hz and send the final change. The seeker retains the last shape through silence. Always send full state on start, pause, resume and phase changes even for identical shapes. The relay forwards all valid snapshots without comparing them.
+Draw points as ordered local meter pairs. An empty array clears the square. An absent points field retains the previous outline during marker changes. Normal shapes have 128 vertices. Exterior Endgame shapes have 129 or 161. Changes coalesce to at most 4 Hz outside transitions. Snap on a full transition or count change, otherwise interpolate for 250 ms. The fixed zone has center and radiusM. It discloses the point of contact, and the late outline itself can narrow the location to a few feet.
 
-## Recovery
+Only a host with route display enabled receives `route` messages containing sessionId, roundId, index and route. Replace segments from index onward with up to 100 [start, end] pairs. Clear on reset, Endgame or hiding the route. Reconnect rebuilds from index zero.
 
-- After pairing or reconnection with both phones present, host receives `syncRequired` with sessionId, roundId and nextSeq. Send a fresh state or next-round reset first. The seeker waits for it before sending fresh positions. Discard buffered updates and snap to recovered geometry.
-- On loss the remaining phone receives `peerStatus` with connected false. Freeze play. The first loss starts a shared 60-second deadline. Both roles remain reserved. Open a fresh socket and send `resume` with sessionId and token. A vacant role gets `resumed` with sessionId, role, roundId, nextSeq and peerConnected. The existing peer gets peerStatus with connected true. Only restoring both cancels the deadline. If reset was requested offline, send it at sync.
-- Server sends WebSocket control pings every 15 seconds and drops a socket missing the next deadline. Either phone may also send JSON `ping` with a string nonce (up to 64 UTF-16 units). Only that phone receives `pong` with the nonce. Dispatch replies by type since they can interleave with game data. Heartbeats never extend GPS freshness. Use sample age, transit estimate and local receipt time.
-- Either paired phone or the waiting host may send `leave`. Connected participants receive `ended` with reason left, timeout or codeExpired before normal close. Delete credentials and pair again. Before approval a host disconnect ends pairing and a seeker disconnect withdraws.
+Use at most 32 KiB per message and 24 incoming frames per second per socket including control traffic. A slow receiver exceeding 64 KiB queued output is disconnected. The process accepts 128 sockets and 128 sessions. Joining is limited to 10 attempts per minute per source address.
 
-## Errors and limits
+## Verification
 
-Errors go to the sender as `{"v":1,"type":"error","code":"invalidPayload"}` with no echoed input.
+Run `npm run typecheck`, `npm run build`, `npm test`, `npm run test:history` and `npm run smoke`. The smoke test compares both map streams through Chase, pause, quiet heartbeat, reconnect and GPS contact. Run `node scripts/bench.mjs` after building for synthetic long-trail timing and heap use.
 
-| Codes | Action |
-| --- | --- |
-| invalidJson, binary, unsupportedVersion, unknownType, invalidMessage, invalidPayload | Correct encoding, version or fields. |
-| unauthorized, busy, invalidRequest, invalidCode | Check role, pending request and code. |
-| wrongSession, wrongRound, invalidSequence | Discard stale traffic and check current counters. |
-| peerOffline, syncRequired | Wait for both phones and the fresh snapshot. |
-| roleOccupied, invalidResume | Wait for the previous socket to disconnect, or pair anew for an invalid credential or lost session. |
-| capacity, rateLimited | Back off. Join limit is 10 attempts per rolling minute per TCP source address. Phones behind one proxy may share it. |
-
-At most 128 sockets (HTTP 503 at capacity), 128 sessions and 1024 active join-limit addresses. Upgrade path must match exactly. More than 24 incoming messages including control pings and pongs per one-second window closes with 1008. Oversize closes with 1009. A send that would exceed 64 KiB buffered output drops the connection. Resume after transport loss.
-
-## Local smoke test
-
-Run `npm run smoke`. It builds and starts an ephemeral compiled loopback server, checks HTTP, pairs two clients and compares every measured reply with the expected object. It runs 60 seconds at 4 Hz with 1 Hz positions, then five seconds of positions and heartbeats without outlines. A changed outline follows, then seeker reconnect, resync, fresh position and leave. Unexpected or repeated messages fail the ordered checks.
-
-Columns are count, sent and received JSON bytes, then median, p95 and maximum milliseconds from before encoding through receipt and parsing. Heartbeats measure round trips. Counts exclude control frames and pairing traffic. Local measurements do not include cellular transit, GPS or rendering.
+On a Mac with the sibling iOS project, run `bash scripts/reference.sh` to regenerate the offline Swift engine reference. Review changes before accepting new expectations. Run `node scripts/fixtures.mjs` after building to refresh the wire and projection samples. Copy relay.json and projection.json from docs/fixtures to the sibling HidrSeekrTests directory and run the [paired tests](../../TWO_PHONE_TEST_PLAN.md).

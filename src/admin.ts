@@ -101,13 +101,8 @@ export function adminRouter(
     res.json(await history.inspect(req.query.table === "players" ? "players" : "games", page));
   });
   router.post("/database/setup", async (req, res) => {
-    const mode = req.body?.mode;
-    if (
-      (mode !== "legacy" && mode !== "empty") ||
-      req.body.confirm !== (mode === "legacy" ? "RESET" : "CREATE")
-    )
-      return res.sendStatus(400);
-    res.sendStatus((await history.setup(mode)) ? 204 : 409);
+    if (req.body?.confirm !== "CREATE") return res.sendStatus(400);
+    res.sendStatus((await history.setup()) ? 204 : 409);
   });
   const handleError: express.ErrorRequestHandler = (_err, _req, res, _next) => {
     res.sendStatus(500);

@@ -1,3 +1,7 @@
+import { randomInt } from "node:crypto";
+import { Detector, Engine, defaults, type Settings } from "./engine.js";
+import { half, foot, distance, project, add, mul, full, type Point } from "./geometry.js";
+
 export type Message = Record<string, unknown>;
 export function exact(m: Message, ...keys: string[]) {
   return Object.keys(m).length === keys.length && keys.every((k) => Object.hasOwn(m, k));
@@ -17,98 +21,436 @@ function point(value: unknown, xLimit = Infinity, yLimit = xLimit) {
     Math.abs(value[1]) <= yLimit
   );
 }
-
-function geometry(p: Message, full: boolean) {
-  const keys = ["phase", "status", "zone", "points", "snap"];
-  if (full) {
-    keys.push("center", "sideM", "hostReady", "seekerReady");
-    if (
-      !point(p.center, 90, 180) ||
-      p.sideM !== 1609.344 ||
-      typeof p.hostReady !== "boolean" ||
-      typeof p.seekerReady !== "boolean"
-    )
-      return false;
+type Role = "host" | "seeker";
+const roles = ["host", "seeker"] as const;
+function number(x: unknown, min: number, max: number): x is number {
+  return typeof x === "number" && Number.isFinite(x) && x >= min && x <= max;
+}
+function tuning(s: unknown): s is Settings {
+  if (!record(s) || !exact(s, ...Object.keys(defaults))) return false;
+  const feet = (n: unknown, a: number, b: number) => number(n, a * foot - 1e-9, b * foot + 1e-9);
+  return (
+    typeof s.showHiderRoute === "boolean" &&
+    typeof s.requireNewGround === "boolean" &&
+    feet(s.corridorWidth, 5, 100) &&
+    feet(s.sensitivity, 2, 60) &&
+    number(s.delay, 0, 5) &&
+    feet(s.initialClosing, 2, 200) &&
+    feet(s.finalClosing, 2, 200) &&
+    Number(s.initialClosing) >= Number(s.finalClosing) &&
+    number(s.recession, 1, 50) &&
+    feet(s.trigger, 25, 1000) &&
+    feet(s.endClosing, 10, 500) &&
+    feet(s.endExpansion, 5, 500) &&
+    number(s.endDelay, 0, 30)
+  );
+}
+class Player {
+  pending: Point | undefined;
+  source = "GPS";
+  issue: string | null = "noFix";
+  detector = new Detector();
+  captured = -Infinity;
+  sampleAt = -Infinity;
+  accuracy = 0;
+  invalidate(reason: string) {
+    this.pending = undefined;
+    this.issue = reason;
+    this.detector = new Detector();
   }
-  if (
-    !exact(p, ...keys) ||
-    typeof p.snap !== "boolean" ||
-    !["waiting", "playing", "paused"].includes(p.status as string)
-  )
-    return false;
-  const { points, zone } = p;
-  if (!Array.isArray(points) || !points.every((v) => point(v))) return false;
-  if (points.length === 0) return p.phase === "chase" && zone === null;
-  if (![128, 129, 161].includes(points.length)) return false;
-  if (p.phase === "chase") return zone === null;
-  return (
-    p.phase === "endgame" &&
-    record(zone) &&
-    exact(zone, "center", "radiusM") &&
-    point(zone.center, 804.672) &&
-    typeof zone.radiusM === "number" &&
-    Number.isFinite(zone.radiusM) &&
-    zone.radiusM > 0
-  );
+  get ready() {
+    return !this.issue;
+  }
 }
-
-function position(p: Message) {
-  if (p.valid === false)
-    return (
-      exact(p, "valid", "reason") &&
-      ["noFix", "stale", "inaccurate", "outside", "background"].includes(p.reason as string)
-    );
-  if (
-    p.valid !== true ||
-    !exact(p, "valid", "point", "accuracyM", "ageMs", "source") ||
-    !point(p.point, 804.672)
-  )
-    return false;
-  const { accuracyM, ageMs } = p;
-  if (p.source === "manual") return accuracyM === 0 && ageMs === 0;
-  return (
-    p.source === "gps" &&
-    typeof accuracyM === "number" &&
-    accuracyM > 0 &&
-    accuracyM <= 20 &&
-    typeof ageMs === "number" &&
-    ageMs >= 0 &&
-    ageMs <= 3000
-  );
-}
-
 export class Game {
   roundId = 1;
   next = { host: 1, seeker: 1 };
-
-  accept(role: "host" | "seeker", m: Message) {
-    if (!exact(m, "v", "type", "sessionId", "roundId", "seq", "payload")) return "invalidMessage";
-    if ((m.type === "position") !== (role === "seeker")) return "unauthorized";
-    if (m.roundId !== this.roundId + Number(m.type === "reset")) return "wrongRound";
+  engine = new Engine(randomInt(10000));
+  players = { host: new Player(), seeker: new Player() };
+  center: Point = [45.527, -122.626];
+  private chooseCenter = true;
+  speed = 4;
+  status: "waiting" | "playing" | "paused" = "waiting";
+  private held = false;
+  private stopAt = Infinity;
+  private lastFrame = -Infinity;
+  private sequence = 0;
+  private previous = "";
+  private geometry = "";
+  private markers = "";
+  private seekerMarker: Point | undefined;
+  private routeIndex = 0;
+  private sentEnd: Point | undefined;
+  private get ready() {
+    return this.players.host.ready && this.players.seeker.ready;
+  }
+  get close() {
+    return (
+      this.status === "waiting" &&
+      this.ready &&
+      this.engine.separation <= this.engine.settings.trigger
+    );
+  }
+  private get reason() {
+    if (this.held) return "hostPaused";
+    if (!this.players.host.ready) return "hostUnavailable";
+    if (!this.players.seeker.ready) return "seekerUnavailable";
+    return null;
+  }
+  interrupt() {
+    if (this.status === "playing") this.status = "paused";
+    this.stopAt = Infinity;
+    for (const r of roles) this.players[r].invalidate("noFix");
+  }
+  private pauseIfNeeded() {
+    if (this.ready || this.status !== "playing") return;
+    this.status = "paused";
+    this.stopAt = Infinity;
+    for (const role of roles) {
+      const p = this.players[role];
+      if (p.ready && p.source === "GPS") p.invalidate("noFix");
+    }
+  }
+  private play(now: number) {
+    const g = this.engine;
+    this.status = "playing";
+    g.resume(now / 1000);
+    g.gps = this.players.host.source === "GPS";
+    // Restore both current positions before checking proximity. Never sweep a gap.
+    const { host, seeker } = this.players;
+    if (seeker.pending) g.seeker = seeker.pending;
+    if (host.pending) g.move(true, host.pending, true);
+    host.pending = seeker.pending = undefined;
+    g.check();
+  }
+  tick(now: number) {
+    for (const r of roles) {
+      const p = this.players[r];
+      if (p.ready && p.source === "GPS" && now - p.sampleAt > 3000) p.invalidate("stale");
+    }
+    this.pauseIfNeeded();
+    if (this.status !== "playing") return;
+    const g = this.engine;
+    if (now >= this.stopAt) {
+      g.advance(this.stopAt / 1000);
+      g.stop();
+      this.stopAt = Infinity;
+    }
+    g.advance(now / 1000, this.players.host.source === "Auto" ? this.speed : undefined);
+  }
+  accept(role: Role, m: Message, now: number, transit = 0) {
+    if (!exact(m, "type", "sessionId", "roundId", "seq", "payload") || !record(m.payload))
+      return "invalidMessage";
+    if (m.roundId !== this.roundId) return "wrongRound";
     if (
-      typeof m.seq !== "number" ||
-      !Number.isSafeInteger(m.seq) ||
-      m.seq < this.next[role] ||
-      m.seq >= Number.MAX_SAFE_INTEGER
+      !number(m.seq, this.next[role], Number.MAX_SAFE_INTEGER - 1) ||
+      !Number.isSafeInteger(m.seq)
     )
       return "invalidSequence";
-    const p = m.payload;
-    if (!record(p)) return "invalidPayload";
-    if (m.type === "position") {
-      if (!position(p)) return "invalidPayload";
+    this.tick(now);
+    const error = this.input(role, m.payload, now, transit);
+    if (error) return error;
+    this.next[role] = m.seq + 1;
+    this.pauseIfNeeded();
+    if (this.status === "paused" && !this.held && this.ready) this.play(now);
+    return;
+  }
+  private reset() {
+    this.roundId++;
+    this.status = "waiting";
+    this.held = false;
+    this.stopAt = Infinity;
+    this.engine = new Engine(randomInt(10000), this.engine.settings);
+    for (const role of roles) {
+      const old = this.players[role];
+      const p = (this.players[role] = new Player());
+      p.source = old.source;
+      p.captured = old.captured;
+      // Reset the round, never the phone's availability. A suspended or
+      // recently disconnected simulator must reaffirm its source first.
+      if (p.source !== "GPS" || old.issue === "background") p.issue = old.issue;
+    }
+  }
+  private position(role: Role, point: Point, now: number, stop: boolean) {
+    const p = this.players[role],
+      g = this.engine;
+    const continuous = this.status === "playing" && p.ready;
+    p.issue = null;
+    if (continuous) {
+      g.move(role === "host", point);
+      if (role === "host") {
+        if (stop) g.stop();
+        this.stopAt = p.source === "Manual" && !stop ? now + 350 : Infinity;
+      }
     } else {
-      if (!geometry(p, m.type !== "outline")) return "invalidPayload";
-      if (m.type === "reset") {
+      if (this.status === "paused") p.pending = point;
+      else g[role] = point;
+    }
+  }
+  private input(role: Role, p: Message, now: number, transit: number) {
+    const player = this.players[role],
+      g = this.engine;
+    const fields = (...keys: string[]) => exact(p, "action", ...keys);
+    const bad = "invalidPayload";
+    switch (p.action) {
+      case "invalid":
         if (
-          p.phase !== "chase" ||
-          p.status !== "waiting" ||
-          !Array.isArray(p.points) ||
-          p.points.length
+          !fields("reason") ||
+          typeof p.reason !== "string" ||
+          !["stale", "outside", "noFix", "background", "inaccurate"].includes(p.reason)
         )
-          return "invalidPayload";
-        this.roundId++;
+          return bad;
+        player.invalidate(p.reason);
+        return;
+      case "source": {
+        if (
+          !fields("source") ||
+          !(p.source === "GPS" || p.source === "Manual" || (p.source === "Auto" && role === "host"))
+        )
+          return bad;
+        if (role === "host") {
+          g.stop();
+          g.gps = p.source === "GPS";
+          this.stopAt = Infinity;
+        }
+        player.source = p.source;
+        player.invalidate("noFix");
+        if (player.source !== "GPS") player.issue = null;
+        return;
+      }
+      case "manual":
+        if (
+          player.source !== "Manual" ||
+          !fields("point", "ended") ||
+          !point(p.point, half + 1e-9) ||
+          typeof p.ended !== "boolean"
+        )
+          return bad;
+        this.position(role, p.point as Point, now, p.ended);
+        return;
+      case "gps": {
+        if (
+          player.source !== "GPS" ||
+          !fields(
+            "coordinate",
+            "accuracyM",
+            "capturedMs",
+            "ageMs",
+            ...("speedMps" in p ? ["speedMps"] : []),
+          ) ||
+          !point(p.coordinate, 85, 180) ||
+          !number(p.capturedMs, 0, Number.MAX_SAFE_INTEGER) ||
+          !number(p.ageMs, 0, Number.MAX_SAFE_INTEGER) ||
+          !number(p.accuracyM, 0, Number.MAX_VALUE) ||
+          p.accuracyM === 0 ||
+          ("speedMps" in p && !number(p.speedMps, 0, Number.MAX_VALUE))
+        )
+          return bad;
+        if (p.capturedMs <= player.captured) return "oldFix";
+        player.captured = p.capturedMs;
+        const age = p.ageMs + transit;
+        if (age > 3000 || p.accuracyM > 20) {
+          player.invalidate(age > 3000 ? "stale" : "inaccurate");
+          return;
+        }
+        const coordinate = p.coordinate as Point;
+        if (this.chooseCenter && role === "host" && this.status === "waiting") {
+          this.center = coordinate.map((x) => Math.round(x * 100) / 100) as Point;
+          this.chooseCenter = false;
+          const other = this.players.seeker;
+          if (other.source === "GPS") other.invalidate("noFix");
+        }
+        const local = project(this.center, coordinate);
+        if (!point(local, half)) {
+          player.invalidate("outside");
+          return;
+        }
+        const estimate = player.detector.accept(
+          local,
+          p.capturedMs / 1000,
+          p.accuracyM,
+          p.speedMps as number | undefined,
+        );
+        if (!estimate) return "oldFix";
+        player.sampleAt = now - age;
+        player.accuracy = p.accuracyM;
+        this.position(role, estimate.point, now, estimate.stopped);
+        return;
       }
     }
-    this.next[role] = m.seq + 1;
+    if (role !== "host") return "unauthorized";
+    switch (p.action) {
+      case "area":
+        if (!fields("center") || !point(p.center, 85, 180) || this.status !== "waiting") return bad;
+        this.chooseCenter = false;
+        this.center = p.center as Point;
+        this.reset();
+        return;
+      case "tune":
+        if (!fields("settings") || !tuning(p.settings)) return bad;
+        g.tune(p.settings, this.status === "playing");
+        return;
+      case "speed":
+        if (!fields("speed") || !number(p.speed, 0, 10)) return bad;
+        this.speed = p.speed;
+        return;
+      case "phase":
+        if (
+          !fields("mode") ||
+          this.status !== "playing" ||
+          !(p.mode === "Auto" || p.mode === "Chase" || p.mode === "Endgame")
+        )
+          return bad;
+        g.select(p.mode);
+        return;
+      case "start":
+        if (!fields() || this.status !== "waiting" || !this.ready) return "notReady";
+        if (this.close) return "tooClose";
+        this.chooseCenter = false;
+        this.play(now);
+        return;
+      case "pause":
+        if (!fields() || this.status !== "playing") return "notPlaying";
+        this.held = true;
+        this.status = "paused";
+        this.stopAt = Infinity;
+        for (const r of roles)
+          if (this.players[r].source === "GPS") this.players[r].invalidate("noFix");
+        return;
+      case "continue":
+        if (!fields() || !this.held || !this.ready) return "notReady";
+        this.held = false;
+        return;
+      case "reset":
+        if (!fields()) return bad;
+        this.reset();
+        return;
+      default:
+        return bad;
+    }
+  }
+  private common() {
+    const g = this.engine;
+    return {
+      center: this.center,
+      sideM: half * 2,
+      status: this.status,
+      phase: g.phase,
+      zone: g.zone ? { center: g.zone, radiusM: g.limit } : null,
+      hostReady: this.players.host.ready,
+      seekerReady: this.players.seeker.ready,
+      reason: this.reason,
+    };
+  }
+  detail(now: number) {
+    const player = (role: Role) => {
+      const p = this.players[role];
+      return {
+        point: p.pending ?? this.engine[role],
+        source: p.source,
+        issue: p.issue,
+        valid: p.ready,
+        ageMs:
+          p.source === "GPS" && Number.isFinite(p.sampleAt) ? Math.max(0, now - p.sampleAt) : null,
+        accuracyM: p.source === "GPS" ? p.accuracy : null,
+      };
+    };
+    return {
+      state: { ...this.common(), points: this.engine.points },
+      host: player("host"),
+      seeker: player("seeker"),
+      distanceM: this.ready ? distance(player("host").point, player("seeker").point) : null,
+      triggerM: this.engine.limit,
+    };
+  }
+  publish(now: number, sessionId: string, send: (role: Role, m: Message) => void, force = false) {
+    const g = this.engine;
+    const common = this.common();
+    const control = JSON.stringify([
+      this.roundId,
+      common,
+      g.outside,
+      g.mode,
+      g.settings,
+      this.speed,
+      this.close,
+      ...roles.map((r) => [this.players[r].source, this.players[r].issue]),
+    ]);
+    const transition = force || control !== this.previous;
+    const key =
+      g.radius >= full
+        ? "full"
+        : g.zone && !g.outside && g.radius === g.limit
+          ? JSON.stringify([g.zone, g.limit])
+          : JSON.stringify([g.radius, g.host, g.limit, g.zone]);
+    const markers = JSON.stringify([g.host, g.seeker]);
+    if (
+      transition ||
+      (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers))
+    ) {
+      this.previous = control;
+      this.lastFrame = now;
+      const points = transition || key !== this.geometry ? g.points : undefined;
+      this.geometry = key;
+      this.markers = markers;
+      const seq = ++this.sequence;
+      // A private hider marker update alone must not signal movement to the seeker.
+      const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
+      this.seekerMarker = g.seeker;
+      for (const role of roles) {
+        if (role === "seeker" && !points && !seekerChanged) continue;
+        const player = this.players[role];
+        // Never spread engine state into a player message.
+        const payload = {
+          ...common,
+          accepted: this.next[role] - 1,
+          points,
+          snap: transition,
+          own: g[role],
+          source: player.source,
+          issue: player.issue,
+        };
+        send(role, {
+          type: "state",
+          sessionId,
+          roundId: this.roundId,
+          seq,
+          payload:
+            role === "seeker"
+              ? payload
+              : {
+                  ...payload,
+                  seeker: g.seeker,
+                  settings: g.settings,
+                  mode: g.mode,
+                  speed: this.speed,
+                  tooClose: this.close,
+                },
+        });
+      }
+    }
+    if (force || !g.settings.showHiderRoute || !g.trail.segments.length) {
+      this.routeIndex = 0;
+      this.sentEnd = undefined;
+    }
+    if (!g.settings.showHiderRoute || !g.trail.segments.length) return;
+    // The last straight segment can grow. Replace it in place on the host.
+    const segments = g.trail.segments;
+    const last = segments.at(-1)!;
+    const end = add(last.start, mul(last.dir, last.len));
+    if (
+      this.routeIndex === segments.length &&
+      this.sentEnd?.[0] === end[0] &&
+      this.sentEnd[1] === end[1]
+    )
+      return;
+    if (!transition && now !== this.lastFrame && this.routeIndex === segments.length) return;
+    const index = Math.max(0, this.routeIndex - 1);
+    const route = segments
+      .slice(index, index + 100)
+      .map((s) => [s.start, add(s.start, mul(s.dir, s.len))]);
+    send("host", { type: "route", sessionId, roundId: this.roundId, index, route });
+    this.routeIndex = index + route.length;
+    this.sentEnd = end;
   }
 }
