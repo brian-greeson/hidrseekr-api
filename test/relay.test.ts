@@ -864,3 +864,14 @@ test("paired head start blocks early Found without interrupting scoring", async 
   expect(state.headStart.seconds).toBe(55);
   expect(state.score.players[0].seconds).toBe(5);
 });
+
+test("rejects invalid island and Hide settings and accepts a valid Chase configuration", async () => {
+  const h = await phone();
+  const islands = { perMinute: 12, variation: 10, protectionFt: 250 };
+  h.send("create", { islands: { ...islands, perMinute: 13 } });
+  await h.error("invalidMessage");
+  h.send("create", { islands, hide: {} });
+  await h.error("invalidMessage");
+  h.send("create", { islands });
+  await h.read("created");
+});

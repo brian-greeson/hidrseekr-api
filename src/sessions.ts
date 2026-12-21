@@ -1,3 +1,4 @@
+import { Islands, validIslands } from "./islands.js";
 import { validHide } from "./hide.js";
 import { GameEvents, type Push } from "./alerts.js";
 import { discard, type PhotoStore } from "./photos.js";
@@ -261,8 +262,9 @@ export class Sessions {
       }
       case "create": {
         const name = playerName(m, 1);
-        const keys = [...("name" in m ? ["name"] : []), ...("hide" in m ? ["hide"] : [])];
-        if (!name || !fields(m, ...keys) || ("hide" in m && !validHide(m.hide)))
+        const keys = ["name", "hide", "islands"].filter((key) => key in m);
+        if (!name || !fields(m, ...keys) || ("hide" in m && !validHide(m.hide)) ||
+            ("islands" in m && !validIslands(m.islands)))
           return c.error("invalidMessage");
         if (s) return c.error("busy");
         if (this.sessions.size >= 128) return c.error("capacity");
@@ -273,6 +275,8 @@ export class Sessions {
         const session = new Session(c, code, now + 120000, this.push);
         session.game.scoring.names[1] = name;
         if (validHide(m.hide)) session.game.engine.hide = m.hide;
+        if (validIslands(m.islands))
+          session.game.engine.islands = new Islands(m.islands, session.game.engine.seed);
         c.session = session;
         this.sessions.set(session.id, session);
         this.codes.set(code, session);

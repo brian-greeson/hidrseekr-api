@@ -11,6 +11,18 @@ Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simu
 - Loss sends `peerStatus` with connected false. Active play continues during reconnects. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
 - Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
 
+## Shrinking area for Chase and Hide
+
+Omit `islands` for the standard inward edge overlay. To host Chase with growing islands, send the following creation message. The same choice applies after area changes, resets and role swaps. For Hide with Islands, include both the `hide` object and the `islands` object in the same creation message.
+
+```json
+{"type":"create","islands":{"perMinute":4,"variation":10,"protectionFt":250}}
+```
+
+Use whole numbers for islands per active minute (1–12), relative speed variation in percent (0–90) and the protected radius in feet for the one-mile square (10–1000). The selected rules supply the shrink timing and area. In Hide, only movement with no remaining Move Time outside an open question advances island timing. A miss applies its area penalty immediately without advancing the timed schedule. Islands can start only on clear ground outside the protected circle. When no center is available, skip the start. Existing fronts grow around the circle. Previously protected space can fill gradually when shrinkage resumes. Protection takes precedence if the remaining clear area cannot fit the requested shrinkage.
+
+Both phones receive `islandMask` in map snapshots. Base64-decode and inflate raw DEFLATE to exactly 18,432 bytes. The 384 × 384 grid starts at the northwest corner, ordered left to right then top to bottom, low bit first. A set bit excludes that cell. A missing field retains the previous mask. An empty string clears it. Apply it immediately as an additional exclusion alongside answer limits and the normal Endgame geometry. With Islands, `points` is empty before Endgame. No player needs the island seeds or protected center to render the map.
+
 ## Hide round settings
 
 Omit `hide` on `create` for Chase. For Hide include the following object on creation. Both players receive it in `state.payload.hide`. The same settings apply after a role swap. The relay rejects `phase` and `tune` overrides in Hide.

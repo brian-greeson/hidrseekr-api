@@ -1,3 +1,4 @@
+import { Islands, coveredCells } from "./islands.js";
 import {
   add,
   sub,
@@ -78,15 +79,41 @@ export class Detector {
 
 export class Engine {
   hide?: HideRules;
+  islands?: Islands;
+  get activeIslands() {
+    return this.zone && !this.settings.permanentShrink ? undefined : this.islands;
+  }
+  private islandTarget() {
+    if (this.radius >= full) return 0;
+    return coveredCells(this.fixedOutline.length ? this.fixedOutline :
+      boundary(this.host, this.radius, this.limit, this.seed));
+  }
   moveMs = 0;
   freeMove = false;
   get moving() { return this.traveling; }
 
-  private shrinkTo(radius: number) {
+  private shrinkTo(radius: number, activeSeconds?: number) {
     const before = this.radius;
     this.radius = Math.max(this.settings.trigger, radius);
-    if (this.radius < before)
+    if (this.radius >= before) return;
+    if (this.hide || this.settings.permanentShrink)
       this.fixedOutline = narrow(this.fixedOutline, this.host, this.radius, this.limit, this.seed);
+    if (this.islands) {
+      this.islands.advance(activeSeconds ?? 0, this.islandTarget(), this.host,
+        p => this.questionClear(p, p), activeSeconds === undefined);
+    }
+  }
+
+  private closeArea(elapsed: number, initial: number, final: number) {
+    const trigger = this.settings.trigger;
+    const slope = (initial - final) / (full - trigger);
+    const speed = final + slope * (this.radius - trigger);
+    const change = slope === 0 ? speed * elapsed : -speed * Math.expm1(-slope * elapsed) / slope;
+    const radius = this.radius - change;
+    const active = radius <= trigger && this.radius > trigger
+      ? (slope === 0 ? (this.radius - trigger) / speed : Math.log(speed / final) / slope)
+      : elapsed;
+    this.shrinkTo(radius, active);
   }
 
   miss(count: number) {
@@ -98,14 +125,19 @@ export class Engine {
   questionLimits: { center: Point; yes: boolean; radiusM?: number; direction?: string }[] = [];
   blocked = false;
   permits(p: Point) {
-    if (!insideOutline(this.fixedOutline, p)) return false;
+    if (this.islands) {
+      if (this.activeIslands && !this.islands.permits(this.host, p)) return false;
+    } else if (!insideOutline(this.fixedOutline, p)) return false;
+    return this.questionClear(p, this.host);
+  }
+  private questionClear(p: Point, from: Point) {
     return this.questionLimits.every(({ center, yes, radiusM, direction }) => {
       if (radiusM) {
         // A drag may cross an excluded disk even when both endpoints are legal.
         if (yes) return distance(p, center) <= radiusM;
-        const step = sub(p, this.host);
-        const t = clamp(dot(sub(center, this.host), step) / Math.max(1e-12, dot(step, step)));
-        return distance(add(this.host, mul(step, t)), center) > radiusM;
+        const step = sub(p, from);
+        const t = clamp(dot(sub(center, from), step) / Math.max(1e-12, dot(step, step)));
+        return distance(add(from, mul(step, t)), center) > radiusM;
       }
       return (direction === "North" ? p[1] < center[1] : p[0] > center[0]) === yes;
     });
@@ -142,6 +174,7 @@ export class Engine {
     return !!this.zone && distance(this.zone, this.host) > this.limit + 1e-9;
   }
   get points() {
+    if (this.islands && !this.zone) return [];
     if (!this.zone && this.fixedOutline.length) return this.fixedOutline;
     return boundary(this.host, this.radius, this.limit, this.seed, this.zone);
   }
@@ -162,6 +195,8 @@ export class Engine {
         this.restart();
       this.radius = Math.max(this.radius, s.trigger);
       this.limit = s.trigger;
+      if (this.islands && !s.permanentShrink && old.trigger !== s.trigger)
+        this.islands.restore(this.islandTarget());
     }
     if (playing) this.check();
   }
@@ -257,11 +292,7 @@ export class Engine {
       this.moveMs -= paid;
       const elapsed = dt - paid / 1000;
       if (elapsed <= 1e-10) return;
-      const final = this.hide.final * foot;
-      const slope = (this.hide.initial * foot - final) / (full - s.trigger);
-      const speed = final + slope * (this.radius - s.trigger);
-      this.shrinkTo(this.radius - (slope === 0 ? speed * elapsed :
-        -speed * Math.expm1(-slope * elapsed) / slope));
+      this.closeArea(elapsed, this.hide.initial * foot, this.hide.final * foot);
       return;
     }
     if (this.overdue && this.zone) {
@@ -283,20 +314,7 @@ export class Engine {
       );
     } else {
       const elapsed = this.overdue ? dt : clamp(this.idle - s.delay, 0, dt);
-      const slope = (s.initialClosing - s.finalClosing) / (full - s.trigger);
-      const speed = s.finalClosing + slope * (this.radius - s.trigger);
-      const change =
-        slope === 0 ? speed * elapsed : (-speed * Math.expm1(-slope * elapsed)) / slope;
-      const before = this.radius;
-      this.radius = Math.max(s.trigger, before - change);
-      if (s.permanentShrink && this.radius < before)
-        this.fixedOutline = narrow(
-          this.fixedOutline,
-          this.host,
-          this.radius,
-          this.limit,
-          this.seed,
-        );
+      this.closeArea(elapsed, s.initialClosing, s.finalClosing);
     }
   }
   move(host: boolean, p: Point, jump = false) {
@@ -372,8 +390,10 @@ export class Engine {
     const progress = wasOnRoute
       ? passage.fresh
       : Math.min(passage.fresh, Math.max(0, d - this.furthest));
-    if (!this.overdue && !s.permanentShrink)
+    if (!this.overdue && !s.permanentShrink && progress > 0) {
       this.radius = Math.min(full, this.radius + progress * s.recession);
+      this.islands?.restore(this.islandTarget());
+    }
     if (this.terrain !== "fresh" || wasOnRoute || progress > 0) {
       this.traveling = true;
       if (this.terrain !== "retracing") this.idle = 0;

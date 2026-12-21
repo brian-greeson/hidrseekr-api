@@ -156,6 +156,24 @@ function details(g, { state: s, host, seeker, distanceM, triggerM }) {
   const polygon = s?.points.length
     ? `<polygon points="${s.points.map((v) => v.join(",")).join(" ")}" fill="#d6edff" stroke="#1160c3" stroke-width="6"/>`
     : '<rect x="-805" y="-805" width="1610" height="1610" fill="#d6edff" fill-opacity=".55"/>';
+  // Same row-major occupancy map as the phones, supplied uncompressed here.
+  let islands = "";
+  if (s?.islandMask) {
+    const mask = atob(s.islandMask);
+    const n = 384;
+    const occupied = (i) => mask.charCodeAt(i >> 3) & (1 << (i & 7));
+    let path = "";
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n;) {
+        if (!occupied(y * n + x)) { x++; continue; }
+        const start = x;
+        while (x < n && occupied(y * n + x)) x++;
+        path += `M${start} ${y}H${x}v1H${start}Z`;
+      }
+    }
+    const side = Number(s.sideM);
+    islands = `<path transform="translate(${-side/2} ${-side/2}) scale(${side/n})" d="${path}" fill="#ee5645" opacity=".6"/>`;
+  }
   const zone = s?.zone
     ? `<circle cx="${s.zone.center[0]}" cy="${s.zone.center[1]}" r="${s.zone.radiusM}" fill="none" stroke="#c37400" stroke-width="8"/>`
     : "";
@@ -165,7 +183,7 @@ function details(g, { state: s, host, seeker, distanceM, triggerM }) {
       : "";
   const dot = marker(seeker, "#ef4438") + marker(host, "#7e35ce");
   const map = s
-    ? `<svg class="map" viewBox="-804.672 -804.672 1609.344 1609.344"><defs><pattern id="grid" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M100 0H0V100" fill="none" stroke="#becfea" stroke-width="3"/></pattern></defs><rect x="-805" y="-805" width="1610" height="1610" fill="url(#grid)"/>${polygon}${zone}${dot}</svg>`
+    ? `<svg class="map" viewBox="-804.672 -804.672 1609.344 1609.344"><defs><pattern id="grid" width="100" height="100" patternUnits="userSpaceOnUse"><path d="M100 0H0V100" fill="none" stroke="#becfea" stroke-width="3"/></pattern></defs><rect x="-805" y="-805" width="1610" height="1610" fill="url(#grid)"/>${polygon}${islands}${zone}${dot}</svg>`
     : empty("Waiting for state", "The host has not sent a map yet.");
   return `<a href="#games">← All games</a><div class="split">${panel("Latest map", "<small>1 mile · North up</small>", map + '<p class="pad">Blue = clear area · Purple = hider · Red = seeker · Gold = Endgame zone</p>')}<article class="pad"><h2>Game ${short(g.id)}</h2><dl>${Object.entries(
     rows,

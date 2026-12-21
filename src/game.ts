@@ -1,3 +1,4 @@
+import { Islands } from "./islands.js";
 import { HeadStart, waitingRadius } from "./head-start.js";
 import { Scoring } from "./scoring.js";
 import { Questions } from "./questions.js";
@@ -253,6 +254,8 @@ export class Game {
     this.stopAt = Infinity;
     const previous = this.engine;
     this.engine = new Engine(randomInt(10000), previous.settings);
+    if (previous.islands)
+      this.engine.islands = new Islands(previous.islands.rules, this.engine.seed);
     if (previous.hide) this.engine.hide = previous.hide;
     for (const role of roles) {
       const old = this.players[role];
@@ -536,7 +539,11 @@ export class Game {
       };
     };
     return {
-      state: { ...this.common(), points: this.engine.points },
+      state: {
+        ...this.common(),
+        points: this.engine.points,
+        islandMask: this.engine.activeIslands?.mask,
+      },
       host: player("host"),
       seeker: player("seeker"),
       distanceM: this.ready ? distance(player("host").point, player("seeker").point) : null,
@@ -606,6 +613,8 @@ export class Game {
       this.lastHostSeq = this.next.host;
       this.lastPreview = preview;
       const points = publishMap && (transition || key !== this.geometry) ? g.points : undefined;
+      const islandMask = points && g.islands && (!g.zone || transition)
+        ? g.activeIslands?.compressedMask ?? "" : undefined;
       const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
       if (publishMap) {
         this.previous = control;
@@ -643,7 +652,8 @@ export class Game {
           }),
           accepted: this.next[role] - 1,
           points,
-          fixedOutline: g.zone && transition ? g.fixedOutline : undefined,
+          ...(islandMask !== undefined && { islandMask }),
+          fixedOutline: g.zone && transition && !g.islands ? g.fixedOutline : undefined,
           snap: transition || (!g.zone && g.settings.permanentShrink),
           own: g[role],
           source: player.source,

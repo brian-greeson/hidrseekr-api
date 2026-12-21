@@ -1,3 +1,4 @@
+import { Islands, coveredCells } from '../src/islands.js';
 import { Detector } from '../src/engine.js';
 import { expect, test } from 'vitest';
 import { Game, type Message } from '../src/game.js';
@@ -303,4 +304,54 @@ test('expiry discards an unfinished photo and its ID cannot answer a reissued ca
   expect(q.open?.id).toBe(second);
   expect(g.moveMs).toBe(0);
   expect(q.cooldown.size).toBe(0);
+});
+
+test('Hide islands follow unpaid movement, free questions and the protected radius', () => {
+  const { g, ask, game, send, state } = round();
+  g.islands = new Islands({ perMinute: 4, variation: 10, protectionFt: 250 }, g.seed);
+  g.moveMs = 3000;
+  game.tick(1000);
+  expect(g.islands.count).toBe(0);
+  // Manual input stops after 350 ms without a fresh drag sample.
+  const drag = (i: number) =>
+    send('host', { action: 'manual', point: [-439+i, -460], ended: false }, 1000+250*i);
+  for (let i=0; i<=12; i++) drag(i);
+  expect(g.moveMs).toBe(0);
+  expect(g.islands.count).toBe(0);
+  for (let i=13; i<=16; i++) drag(i);
+  expect(g.islands.count).toBeGreaterThan(0);
+  expect(g.islands.count).toBe(coveredCells(g.fixedOutline));
+  expect(g.permits([-420, -460])).toBe(true);
+  const count = g.islands.count;
+  ask(5000);
+  game.tick(10000);
+  expect(g.islands.count).toBe(count);
+  const { h, s } = state(10000);
+  expect(h.islandMask).toBe(s.islandMask);
+  expect(s.moveClock).toBeUndefined();
+  expect(s.points).toEqual([]);
+});
+
+test('Hide misses grow islands immediately, preserve the mask in Endgame and reset with both rules', () => {
+  const { g, ask, game, state, send } = round();
+  const settings = { perMinute: 4, variation: 10, protectionFt: 250 };
+  g.islands = new Islands(settings, g.seed);
+  let count = 0;
+  for (let i = 0; i < 3; i++) {
+    ask(i*60000);
+    game.tick((i+1)*60000);
+    expect(g.islands.count).toBeGreaterThan(count);
+    expect(g.islands.count).toBe(coveredCells(g.fixedOutline));
+    expect(g.permits(g.host)).toBe(true);
+    count = g.islands.count;
+  }
+  const mask = g.islands.compressedMask;
+  ask(180000);
+  game.tick(240000);
+  expect(g.zone).toBeDefined();
+  expect(state(240000).s.islandMask).toBe(mask);
+  expect(send('host',{action:'reset'},240000)).toBeUndefined();
+  expect(game.engine.islands?.rules).toEqual(settings);
+  expect(game.engine.islands?.count).toBe(0);
+  expect(game.engine.hide).toEqual(rules);
 });
