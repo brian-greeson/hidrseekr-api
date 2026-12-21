@@ -16,6 +16,7 @@
         45.527,
         -122.626
       ],
+      "permanentQuestions": true,
       "sideM": 1609.344,
       "status": "waiting",
       "phase": "chase",
@@ -41,7 +42,10 @@
         368,
         420
       ],
+      "blocked": false,
       "settings": {
+        "permanentQuestions": true,
+        "permanentShrink": true,
         "sensitivity": 3.6576000000000004,
         "requireNewGround": true,
         "showHiderRoute": false,
@@ -71,6 +75,7 @@
         45.527,
         -122.626
       ],
+      "permanentQuestions": true,
       "sideM": 1609.344,
       "status": "waiting",
       "phase": "chase",
@@ -139,6 +144,7 @@
         45.52,
         -122.62
       ],
+      "permanentQuestions": true,
       "sideM": 1609.344,
       "status": "waiting",
       "phase": "chase",
@@ -164,7 +170,10 @@
         311.25677662123223,
         0
       ],
+      "blocked": false,
       "settings": {
+        "permanentQuestions": true,
+        "permanentShrink": true,
         "sensitivity": 3.6576000000000004,
         "requireNewGround": true,
         "showHiderRoute": false,
@@ -194,6 +203,7 @@
         45.52,
         -122.62
       ],
+      "permanentQuestions": true,
       "sideM": 1609.344,
       "status": "waiting",
       "phase": "chase",

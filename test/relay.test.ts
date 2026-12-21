@@ -188,6 +188,8 @@ async function maps(h: Phone, j: Phone) {
         "find",
         "center",
         "sideM",
+        "permanentQuestions",
+        "fixedOutline",
         "status",
         "phase",
         "zone",
@@ -624,6 +626,7 @@ test("moving across North updates the hider preview and submits the final answer
         direction: "North",
         at: time,
         yes: false,
+        permanent: true,
         center: [440, -600],
       },
     ]);

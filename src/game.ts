@@ -32,6 +32,8 @@ function tuning(s: unknown): s is Settings {
   const feet = (n: unknown, a: number, b: number) => number(n, a * foot - 1e-9, b * foot + 1e-9);
   return (
     typeof s.showHiderRoute === "boolean" &&
+    typeof s.permanentQuestions === "boolean" &&
+    typeof s.permanentShrink === "boolean" &&
     typeof s.requireNewGround === "boolean" &&
     feet(s.corridorWidth, 5, 100) &&
     feet(s.sensitivity, 2, 60) &&
@@ -83,6 +85,8 @@ export class Game {
   }
   private clockAt = 0;
   private lastQuestions = "";
+  private lastBlocked = false;
+  private lastHostSeq = 0;
   private lastPreview: boolean | undefined;
   private advance(ms: number, speed?: number) {
     const q = this.questions;
@@ -387,8 +391,14 @@ export class Game {
         this.reset();
         return;
       case "tune":
-        if (!fields("settings") || !tuning(p.settings)) return bad;
-        g.tune(p.settings, this.status === "playing");
+        if (!fields("settings") || !record(p.settings)) return bad;
+        const settings = { permanentQuestions: true, permanentShrink: true, ...p.settings };
+        if (!tuning(settings)) return bad;
+        if (!settings.permanentQuestions && g.settings.permanentQuestions) {
+          for (const answer of this.questions.history) if (answer.center) answer.permanent = false;
+          this.questions.sent = 0;
+        }
+        g.tune(settings, this.status === "playing");
         return;
       case "speed":
         if (!fields("speed") || !number(p.speed, 0, 10)) return bad;
@@ -433,6 +443,7 @@ export class Game {
     return {
       center: this.center,
       sideM: half * 2,
+      permanentQuestions: g.settings.permanentQuestions,
       status: this.status,
       phase: g.phase,
       zone: g.zone ? { center: g.zone, radiusM: g.limit } : null,
@@ -491,7 +502,12 @@ export class Game {
         ? "full"
         : g.zone && !g.outside && g.radius === g.limit
           ? JSON.stringify([g.zone, g.limit])
-          : JSON.stringify([g.radius, g.host, g.limit, g.zone]);
+          : JSON.stringify([
+              g.radius,
+              !g.zone && g.fixedOutline.length ? null : g.host,
+              g.limit,
+              g.zone,
+            ]);
     const markers = JSON.stringify([g.host, g.seeker]);
     const preview = q.preview(g);
     const publishMap =
@@ -500,7 +516,13 @@ export class Game {
       (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers));
     // A crossing can change the answer between map frames. Notify the hider
     // immediately without advancing either player's normal map update schedule.
-    if (publishMap || preview !== this.lastPreview) {
+    // A rejected drag needs a private correction even when the outline and
+    // accepted marker did not change between drag events.
+    const correction =
+      g.blocked !== this.lastBlocked || (g.blocked && this.next.host !== this.lastHostSeq);
+    if (publishMap || preview !== this.lastPreview || correction) {
+      this.lastBlocked = g.blocked;
+      this.lastHostSeq = this.next.host;
       this.lastPreview = preview;
       const points = publishMap && (transition || key !== this.geometry) ? g.points : undefined;
       const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
@@ -523,7 +545,8 @@ export class Game {
           questions,
           accepted: this.next[role] - 1,
           points,
-          snap: transition,
+          fixedOutline: g.zone && transition ? g.fixedOutline : undefined,
+          snap: transition || (!g.zone && g.settings.permanentShrink),
           own: g[role],
           source: player.source,
           issue: player.issue,
@@ -539,6 +562,7 @@ export class Game {
               ? payload
               : {
                   ...payload,
+                  blocked: g.blocked,
                   preview,
                   seeker: g.seeker,
                   settings: g.settings,

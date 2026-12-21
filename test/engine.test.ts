@@ -1,16 +1,16 @@
 import { Game } from "../src/game.js";
 import { expect, test } from "vitest";
 import { readFileSync } from "node:fs";
-import { Engine, Detector } from "../src/engine.js";
-import { distance, type Point } from "../src/geometry.js";
+import { defaults, Engine, Detector } from "../src/engine.js";
+import { distance, insideOutline, type Point } from "../src/geometry.js";
 const fixtures = JSON.parse(readFileSync("docs/fixtures/engine.json", "utf8"));
 test.each([0, 0.05, 0.223])("Swift gameplay and all vertex coordinates at tick %s", (tick) => {
-  let g = new Engine(fixtures.seed),
+  let g = new Engine(fixtures.seed, { ...defaults, permanentShrink: false }),
     last = 0;
   for (const step of fixtures.steps) {
     const { time, op, input } = step;
     if (op === "reset") {
-      g = new Engine(fixtures.seed);
+      g = new Engine(fixtures.seed, { ...defaults, permanentShrink: false });
       g.host = [0, 0];
       g.seeker = [200, 0];
       g.resume(time);
@@ -134,4 +134,24 @@ test("private marker changes alone never send movement hints to the seeker", () 
   game.engine.host = [101, 100];
   game.publish(550, "s", send);
   expect(received).toEqual(["host", "seeker", "host", "host", "seeker", "host"]);
+});
+
+test("stationary cuts are fixed and cumulative until reset", () => {
+  const g = new Engine(800);
+  expect(g.settings.permanentShrink).toBe(true);
+  g.advance(20);
+  const original = g.points;
+  expect(original.length).toBeGreaterThan(2);
+  const start = g.host;
+  g.move(true, [800, 800]);
+  expect(g.host).toEqual(start);
+  g.move(true, [-300, -300]);
+  expect(g.blocked).toBe(false);
+  expect(g.points).toEqual(original);
+  g.stop();
+  g.advance(100);
+  expect(g.points.every((p) => insideOutline(original, p))).toBe(true);
+  expect(g.permits(g.host)).toBe(true);
+  expect(g.points).not.toEqual(original);
+  expect(new Engine(800).points).toEqual([]);
 });

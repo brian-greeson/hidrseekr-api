@@ -12,12 +12,16 @@ import {
   full,
   clamp,
   boundary,
+  narrow,
+  insideOutline,
   type Point,
 } from "./geometry.js";
 import { Trail, type Terrain } from "./trail.js";
 
 export const defaults = {
   sensitivity: 12 * foot,
+  permanentQuestions: true,
+  permanentShrink: true,
   requireNewGround: true,
   showHiderRoute: false,
   corridorWidth: 30 * foot,
@@ -61,6 +65,22 @@ export class Detector {
 }
 
 export class Engine {
+  fixedOutline: Point[] = [];
+  questionLimits: { center: Point; yes: boolean; radiusM?: number; direction?: string }[] = [];
+  blocked = false;
+  permits(p: Point) {
+    if (!insideOutline(this.fixedOutline, p)) return false;
+    return this.questionLimits.every(({ center, yes, radiusM, direction }) => {
+      if (radiusM) {
+        // A drag may cross an excluded disk even when both endpoints are legal.
+        if (yes) return distance(p, center) <= radiusM;
+        const step = sub(p, this.host);
+        const t = clamp(dot(sub(center, this.host), step) / Math.max(1e-12, dot(step, step)));
+        return distance(add(this.host, mul(step, t)), center) > radiusM;
+      }
+      return (direction === "North" ? p[1] < center[1] : p[0] > center[0]) === yes;
+    });
+  }
   overdue = false;
   host: Point = [-440, -460];
   seeker: Point = [368, 420];
@@ -93,6 +113,7 @@ export class Engine {
     return !!this.zone && distance(this.zone, this.host) > this.limit + 1e-9;
   }
   get points() {
+    if (!this.zone && this.fixedOutline.length) return this.fixedOutline;
     return boundary(this.host, this.radius, this.limit, this.seed, this.zone);
   }
   get separation() {
@@ -101,6 +122,12 @@ export class Engine {
   tune(s: Settings, playing: boolean) {
     const old = this.settings;
     this.settings = s;
+    if (!s.permanentQuestions) this.questionLimits = [];
+    if (old.permanentQuestions !== s.permanentQuestions || old.permanentShrink !== s.permanentShrink)
+      this.blocked = false;
+    if (!s.permanentShrink) this.fixedOutline = [];
+    if (!this.zone && s.permanentShrink && !old.permanentShrink && this.radius < full)
+      this.fixedOutline = narrow([], this.host, this.radius, s.trigger, this.seed);
     if (!this.zone) {
       if (old.requireNewGround !== s.requireNewGround || old.corridorWidth !== s.corridorWidth)
         this.restart();
@@ -168,6 +195,7 @@ export class Engine {
         if (Math.abs(p[1]) > half) this.direction[1] *= -1;
         if (!this.zone) this.traveling = true;
         this.integrate(step);
+        if (!this.permits(p)) this.direction = mul(this.direction, -1);
         this.move(true, [clamp(p[0], -half, half), clamp(p[1], -half, half)]);
       }
     } else if (!mph) {
@@ -202,10 +230,26 @@ export class Engine {
       const speed = s.finalClosing + slope * (this.radius - s.trigger);
       const change =
         slope === 0 ? speed * elapsed : (-speed * Math.expm1(-slope * elapsed)) / slope;
-      this.radius = Math.max(s.trigger, this.radius - change);
+      const before = this.radius;
+      this.radius = Math.max(s.trigger, before - change);
+      if (s.permanentShrink && this.radius < before)
+        this.fixedOutline = narrow(
+          this.fixedOutline,
+          this.host,
+          this.radius,
+          this.limit,
+          this.seed,
+        );
     }
   }
   move(host: boolean, p: Point, jump = false) {
+    if (host) {
+      this.blocked = !this.permits(p);
+      if (this.blocked) {
+        this.stop();
+        return;
+      }
+    }
     const old = host ? this.host : this.seeker,
       other = host ? this.seeker : this.host;
     const step = sub(p, old),
@@ -267,7 +311,8 @@ export class Engine {
     const progress = wasOnRoute
       ? passage.fresh
       : Math.min(passage.fresh, Math.max(0, d - this.furthest));
-    if (!this.overdue) this.radius = Math.min(full, this.radius + progress * s.recession);
+    if (!this.overdue && !s.permanentShrink)
+      this.radius = Math.min(full, this.radius + progress * s.recession);
     if (this.terrain !== "fresh" || wasOnRoute || progress > 0) {
       this.traveling = true;
       if (this.terrain !== "retracing") this.idle = 0;

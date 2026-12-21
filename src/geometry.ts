@@ -101,3 +101,42 @@ function exterior(h: Point, zone: Point, limit: number, d: number) {
   }
   return points;
 }
+
+// Each inward step clips the previous convex outline. A new stop can change
+// which edges close fastest, but can never move an edge back out.
+export function narrow(previous: Point[], h: Point, radius: number, limit: number, seed: number) {
+  let points: Point[] = previous.length
+    ? previous
+    : [
+        [-half, -half],
+        [half, -half],
+        [half, half],
+        [-half, half],
+      ];
+  const t = clamp((radius - limit) / (full - limit));
+  for (const [i, u] of directions.entries()) {
+    const start = half * (abs(u[0]) + abs(u[1]));
+    const end = dot(h, u) + limit;
+    const wave = 0.38 * sin(5 * i * step + seed) + 0.24 * cos(9 * i * step - seed);
+    const bound = end + (start - end) * (t + t * (1 - t) * wave);
+    let a = points.at(-1)!;
+    let da = dot(a, u) - bound;
+    const next: Point[] = [];
+    for (const b of points) {
+      const db = dot(b, u) - bound;
+      if (da > 0 !== db > 0) next.push(add(a, mul(sub(b, a), da / (da - db))));
+      if (db <= 0) next.push(b);
+      a = b;
+      da = db;
+    }
+    points = next;
+  }
+  return points;
+}
+
+export function insideOutline(points: Point[], p: Point) {
+  return points.every((b, i) => {
+    const a = points[(i + points.length - 1) % points.length]!;
+    return cross(sub(b, a), sub(p, a)) >= -1e-7;
+  });
+}

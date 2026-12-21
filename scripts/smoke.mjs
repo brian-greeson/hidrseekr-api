@@ -2,6 +2,7 @@ import { once, on } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { WebSocket } from "ws";
+import { insideOutline } from "../dist/src/geometry.js";
 import { createRelayServer } from "../dist/src/relay.js";
 import fixtures from "../docs/fixtures/relay.json" with { type: "json" };
 
@@ -88,6 +89,7 @@ async function run() {
   await map();
   input(host, { action: "start" });
   check((await map()).status === "playing", "start");
+  let previous = [];
   for (let i = 1; i <= 10; i++) {
     for (const [socket, fix] of [
       [host, fixtures.hostGPS],
@@ -95,7 +97,11 @@ async function run() {
     ]) {
       input(socket, { ...fix.payload, capturedMs: fix.payload.capturedMs + i * 1000 });
     }
-    for (let j = 0; j < 4; j++) check((await map()).points.length === 128, "chase");
+    for (let j = 0; j < 4; j++) {
+      const { points } = await map();
+      check(points.length >= 3 && points.every(p => insideOutline(previous, p)), "chase");
+      previous = points;
+    }
   }
   input(host, { action: "pause" });
   while ((await map()).status !== "paused") {}

@@ -5,7 +5,7 @@ import type { Engine } from "./engine.js";
 const fiveMinutesMs = 300_000;
 const photos = ["street", "business", "feet", "selfie", "random"];
 type Prompt = { id: string; card: string; direction?: string; radiusM?: number };
-type Answer = Prompt & { at: number; yes?: boolean; center?: Point };
+type Answer = Prompt & { permanent?: boolean; at: number; yes?: boolean; center?: Point };
 
 export class Questions {
   elapsedMs = 0;
@@ -69,6 +69,9 @@ export class Questions {
       else {
         answer.yes = this.preview(g)!;
         answer.center = [...g.seeker];
+        answer.permanent = g.settings.permanentQuestions;
+        if (answer.permanent)
+          g.questionLimits.push({ ...q, center: answer.center, yes: answer.yes });
         this.used.add(q.card);
       }
       this.history.push(answer);

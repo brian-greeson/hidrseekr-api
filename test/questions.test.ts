@@ -62,6 +62,7 @@ test("distance uses inclusive thresholds and fresh Endgame deck", () => {
 
 test("pause freezes deadline, overdue blocks movement credit, contact cancels and starts clear", () => {
   const { game, send, q, g } = round();
+  g.settings.permanentShrink = false;
   q.ask("short");
   const old = q.open!.id;
   send("host", { action: "pause" }, 1000);
@@ -134,6 +135,7 @@ test("only time beyond the deadline shrinks a moving hider's clear area", () => 
   send("host", { action: "phase", mode: "Chase" });
   send("host", { action: "source", source: "Auto" });
   q.ask("long");
+  g.settings.permanentShrink = false;
   game.tick(299_900);
   const before = g.radius;
   game.tick(300_100);
@@ -162,4 +164,66 @@ test("a distance preview flips immediately without delaying the next public map 
   send("seeker", { action: "manual", point: [-150, -460], ended: true }, 150);
   expect(publish(150)).toEqual([]);
   expect(publish(250)).toEqual(["host:true", "seeker:undefined"]);
+});
+
+test("answer exclusions stay fixed through movement, Endgame and resync", () => {
+  const { game, send, q, g } = round();
+  expect(g.settings.permanentQuestions).toBe(true);
+  g.seeker = [0, 0];
+  g.host = [200, -100];
+  for (const card of ["short", "direction"]) {
+    expect(q.ask(card, "North")).toBe(true);
+    expect(q.answer(g, q.open!.id, "submit", 0)).toBe(true);
+  }
+  g.move(false, [600, 600]);
+  g.move(true, [250, -100]);
+  expect(g.host).toEqual([250, -100]);
+  for (const p of [
+    [200, 10],
+    [450, -100],
+  ] as const) {
+    g.move(true, [...p]);
+    expect(g.blocked).toBe(true);
+    expect(g.host).toEqual([250, -100]);
+  }
+  game.tick(1000);
+  const outline = g.points;
+  g.select("Endgame");
+  g.move(true, [200, 10]);
+  expect(g.blocked).toBe(true);
+  const frames: string[] = [];
+  game.publish(
+    1000,
+    "test",
+    (role, frame) => {
+      if (frame.type === "state") {
+        expect(frame.payload).toMatchObject({ fixedOutline: outline, permanentQuestions: true });
+        frames.push(role);
+      }
+    },
+    true,
+  );
+  expect(frames).toHaveLength(2);
+  expect(
+    send("host", { action: "tune", settings: { ...g.settings, permanentQuestions: false } }, 1000),
+  ).toBeUndefined();
+  g.move(true, [200, 10]);
+  expect(g.blocked).toBe(false);
+  expect(g.fixedOutline).toEqual(outline);
+});
+
+test("negative distance excludes the disk, including crossings, unless disabled", () => {
+  for (const enabled of [true, false]) {
+    const { g, q } = round();
+    g.settings.permanentQuestions = enabled;
+    g.select("Chase");
+    g.seeker = [0, 0];
+    g.host = [-500, 0];
+    q.ask("short");
+    q.answer(g, q.open!.id, "submit", 0);
+    expect(q.history[0]?.yes).toBe(false);
+    g.move(true, [500, 0]);
+    expect(g.blocked).toBe(enabled);
+    expect(g.host[0]).toBe(enabled ? -500 : 500);
+  }
 });
