@@ -45,7 +45,7 @@ Use at most 32 KiB per message and 24 incoming frames per second per socket incl
 
 Run `npm run typecheck`, `npm run build`, `npm test`, `npm run test:history` and `npm run smoke`. The smoke test compares both map streams through Chase, pause, quiet heartbeat, reconnect and GPS contact. Run `node scripts/bench.mjs` after building for synthetic long-trail timing and heap use.
 
-On a Mac with the sibling iOS project, run `bash scripts/reference.sh` to regenerate the offline Swift engine reference. Review changes before accepting new expectations. Run `node scripts/fixtures.mjs` after building to refresh the wire and projection samples. Copy relay.json and projection.json from docs/fixtures to the sibling HidrSeekrTests directory and run the [paired tests](../../TWO_PHONE_TEST_PLAN.md).
+Keep `docs/fixtures/engine.json` as a fixed reference from the retired Swift playground. Add new gameplay regressions directly to the API tests. Run `node scripts/fixtures.mjs` after building to refresh the wire and projection samples. Copy relay.json and projection.json from docs/fixtures to the sibling HidrSeekrTests directory and run the [paired tests](../../TWO_PHONE_TEST_PLAN.md).
 
 ## Questions and photos
 
