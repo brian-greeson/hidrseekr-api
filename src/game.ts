@@ -215,7 +215,7 @@ export class Game {
     return;
   }
   private reset() {
-    this.scoring.release();
+    this.scoring.reset();
     delete this.find;
     this.questions = new Questions();
     this.roundId++;
@@ -272,7 +272,7 @@ export class Game {
         )
           return bad;
         if (p.action === "confirmFind") {
-          this.scoring.confirm(this.questions.elapsedMs);
+          this.scoring.confirm(this.questions.elapsedMs, now);
           this.find.status = "confirmed";
           this.status = "complete";
           this.questions = new Questions();
@@ -428,6 +428,7 @@ export class Game {
         if (!fields() || this.status !== "waiting" || !this.ready) return "notReady";
         if (this.close) return "tooClose";
         this.chooseCenter = false;
+        this.scoring.start(now);
         this.play(now);
         return;
       case "pause":

@@ -175,7 +175,7 @@ function details(g, { state: s, host, seeker, distanceM, triggerM }) {
 }
 function database(d, kind, page) {
   if (d.status === "empty")
-    return '<article class="pad"><h2>Empty database</h2><p>Create game and player history tables for completed sessions.</p><button data-action="empty">Create Phase 1 tables</button></article>';
+    return '<article class="pad"><h2>Empty database</h2><p>Create the account and game history tables.</p><button data-action="empty">Create tables</button></article>';
   if (d.status !== "ready")
     return panel(
       "Game history",
@@ -184,25 +184,54 @@ function database(d, kind, page) {
         ? empty("Unrecognized schema", "Setup is disabled to protect existing data.")
         : empty("Database not configured", "Set DATABASE_URL to connect PostgreSQL."),
     );
-  const players = kind === "players";
-  const rows = d.rows.map((r) =>
-    players
-      ? [esc(r.game_id), esc(r.role), esc(r.player_name ?? "—"),
-          r.hiding_seconds == null ? "—" : Math.floor(r.hiding_seconds / 60) + ":" + String(r.hiding_seconds % 60).padStart(2, "0"), r.messages]
-      : [esc(r.id), date(r.started), date(r.ended), r.rounds, esc(r.reason)],
-  );
-  const nav = `<a href="#database/games">Games (${d.counts.games})</a><a href="#database/players">Players (${d.counts.players})</a>`;
+  const duration = (ms) =>
+    Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
+  const views = {
+    games: [
+      "Game history",
+      ["Game", "Host", "Started", "Ended", "Rounds", "Reason"],
+      (r) => [
+        esc(r.id),
+        r.host_player_number,
+        date(r.started_at),
+        date(r.ended_at),
+        r.round_count,
+        esc(r.end_reason),
+      ],
+    ],
+    players: [
+      "Player sessions",
+      ["Game", "Player", "Name", "Hiding time", "Messages"],
+      (r) => [
+        esc(r.game_id),
+        r.player_number,
+        esc(r.player_name),
+        duration(r.hiding_ms),
+        r.messages,
+      ],
+    ],
+    rounds: [
+      "Round history",
+      ["Game", "Round", "Hider", "Started", "Ended", "Hiding time", "Outcome"],
+      (r) => [
+        esc(r.game_id),
+        r.round_number,
+        r.hider_number,
+        date(r.started_at),
+        date(r.ended_at),
+        duration(r.hiding_ms),
+        esc(r.outcome),
+      ],
+    ],
+  };
+  const [title, headers, row] = views[kind];
+  const nav = `<a href="#database/games">Games (${d.counts.games})</a><a href="#database/players">Players (${d.counts.players})</a><a href="#database/rounds">Rounds (${d.counts.rounds})</a>`;
   return (
     panel(
-      players ? "Player sessions" : "Completed games",
+      title,
       nav,
-      (rows.length
-        ? table(
-            players
-              ? ["Game", "Initial role", "Name", "Hiding time", "Messages"]
-              : ["Game", "Started", "Ended", "Rounds", "Reason"],
-            rows,
-          )
+      (d.rows.length
+        ? table(headers, d.rows.map(row))
         : empty("No history yet", "Paired games are saved when they end.")) +
         `<div class="bar pad">${page ? `<a href="#database/${kind}/${page - 1}">← Previous</a>` : ""}<small>Page ${page + 1}</small>${d.more ? `<a href="#database/${kind}/${page + 1}">Next →</a>` : ""}</div>`,
     ) +
@@ -217,7 +246,7 @@ async function refresh(manual = false) {
   loading = true;
   const [route, id, index] = location.hash.slice(1).split("/");
   const tab = Object.hasOwn(titles, route) ? route : "overview";
-  const kind = id === "players" ? "players" : "games",
+  const kind = id === "players" || id === "rounds" ? id : "games",
     page = Number(index) || 0;
   try {
     const db = tab === "database";

@@ -87,11 +87,12 @@ export function photoRouter(sessions: Sessions, now: () => number) {
     if (!store) return res.sendStatus(503);
     if (req.method === "PUT" && req.params.id === "find") {
       const game = s.game;
-      game.tick(now());
+      const received = now();
+      game.tick(received);
       if (!game.canFind || finding.has(game.questions)) return res.sendStatus(409);
       const round = game.questions;
       finding.add(round);
-      game.scoring.freeze(round.elapsedMs);
+      game.scoring.freeze(round.elapsedMs, received);
       res.once("close", () => {
         finding.delete(round);
         if (round === game.questions && game.find?.status !== "pending") game.scoring.release();

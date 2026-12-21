@@ -1,31 +1,10 @@
 import { Pool } from "pg";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { games, players } from "./db/schema.js";
+import { games, players, rounds } from "./db/schema.js";
 import { migrateHistory } from "./db/migrations.js";
-import { getTableColumns, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
+import { inspectSchema } from "./db/validate.js";
 import type { Summary } from "./sessions.js";
-
-const current = {
-  phase1_games: Object.values(getTableColumns(games)).map((c) => c.name),
-  phase1_players: Object.values(getTableColumns(players)).map((c) => c.name),
-};
-
-async function detect(db: NodePgDatabase) {
-  const { rows } = await db.execute<{ name: string; columns: string[] }>(sql`
-    SELECT c.relname AS name, array_agg(a.attname::text ORDER BY a.attnum) AS columns
-    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
-    WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
-    AND a.attnum>0 AND NOT a.attisdropped GROUP BY c.relname`);
-  const names = new Map(rows.map((r) => [r.name, r.columns]));
-  const matches = (schema: Record<string, string[]>) =>
-    Object.entries(schema).every(([k, v]) => {
-      const cols = names.get(k);
-      return cols && v.every((col) => cols.includes(col));
-    });
-  if (matches(current)) return "ready";
-  if (!Object.keys(current).some((k) => names.has(k))) return "empty";
-  return "unknown";
-}
 
 export class History {
   private pool?: Pool;
@@ -48,16 +27,22 @@ export class History {
 
   async inspect(table: string, page: number) {
     if (!this.db) return { status: "unconfigured" };
-    const status = await detect(this.db);
+    const { status } = await inspectSchema(this.db);
     if (status !== "ready") return { status };
-    const source = table === "players" ? sql`public.phase1_players` : sql`public.phase1_games`;
-    const order = table === "players" ? sql`game_id, role` : sql`ended DESC,id`;
-    const result = await this.db.execute(
-      sql`SELECT * FROM ${source} ORDER BY ${order} LIMIT 26 OFFSET ${page * 25}`,
-    );
+    const query =
+      table === "players"
+        ? sql`SELECT p.game_id, p.player_number, p.messages, p.hiding_ms,
+              coalesce(u.display_name, 'Player-' || p.player_number) AS player_name
+            FROM public.game_players p LEFT JOIN public.user_profiles u ON u.user_id=p.user_id
+            ORDER BY p.game_id, p.player_number`
+        : table === "rounds"
+          ? sql`SELECT * FROM public.rounds ORDER BY game_id, round_number`
+          : sql`SELECT * FROM public.games ORDER BY ended_at DESC, id`;
+    const result = await this.db.execute(sql`${query} LIMIT 26 OFFSET ${page * 25}`);
     const counts = await this.db
-      .execute(sql`SELECT (SELECT count(*)::int FROM public.phase1_games) AS games,
-      (SELECT count(*)::int FROM public.phase1_players) AS players`);
+      .execute(sql`SELECT (SELECT count(*)::int FROM public.games) AS games,
+      (SELECT count(*)::int FROM public.game_players) AS players,
+      (SELECT count(*)::int FROM public.rounds) AS rounds`);
     return {
       status,
       counts: counts.rows[0],
@@ -86,23 +71,32 @@ export class History {
     }
     void this.db
       .transaction(async (tx) => {
-        if ((await detect(tx)) !== "ready") throw Error("History schema needs setup");
+        if ((await inspectSchema(tx)).status !== "ready") throw Error("History schema needs setup");
         await tx.insert(games).values({
           id: game.id,
           started: new Date(game.started),
           ended: new Date(game.ended),
-          rounds: game.rounds,
+          host: 1,
+          roundCount: game.rounds.length,
           reason: game.reason,
         });
         await tx.insert(players).values(
           game.players.map((player) => ({
             gameId: game.id,
-            role: player.id === 1 ? "host" : "seeker",
+            number: player.id,
             messages: player.id === 1 ? game.hostMessages : game.seekerMessages,
-            playerName: player.name,
-            hidingSeconds: player.seconds,
+            hidingMs: player.hidingMs,
           })),
         );
+        if (game.rounds.length)
+          await tx.insert(rounds).values(
+            game.rounds.map((round) => ({
+              ...round,
+              gameId: game.id,
+              started: new Date(round.started),
+              ended: new Date(round.ended),
+            })),
+          );
       })
       .catch(() => {
         this.failures++;

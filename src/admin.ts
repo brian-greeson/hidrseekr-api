@@ -98,7 +98,12 @@ export function adminRouter(
   router.get("/database", async (req, res) => {
     const page = Number(req.query.page ?? 0);
     if (!Number.isInteger(page) || page < 0 || page > 100000) return res.sendStatus(400);
-    res.json(await history.inspect(req.query.table === "players" ? "players" : "games", page));
+    res.json(
+      await history.inspect(
+        req.query.table === "players" || req.query.table === "rounds" ? req.query.table : "games",
+        page,
+      ),
+    );
   });
   router.post("/database/setup", async (req, res) => {
     if (req.body?.confirm !== "CREATE") return res.sendStatus(400);

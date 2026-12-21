@@ -26,7 +26,7 @@ See the [Phase 1 API implementation plan](docs/PHASE_1_API_IMPLEMENTATION_PLAN.m
 Start from the repository root with `npm run dev` or `npm run build` then `npm start`. Both read the ignored local `.env`. Open [Admin](http://localhost:3000/admin) on the same port. On DigitalOcean, configure the following as runtime secrets and open `/admin` over HTTPS.
 
 - `ADMIN_PASSWORD` enables sign-in. Set a strong, unique password before public use. An unset password disables access to admin data and actions. A server restart signs everyone out. Sessions last one hour.
-- `DATABASE_URL` is an optional PostgreSQL connection string. Use the database connection details for that environment. A developer's localhost database is separate from the deployed app. The database role needs schema creation permission for setup. After setup, ordinary operation needs read and insert access to the two Phase 1 tables.
+- `DATABASE_URL` is an optional PostgreSQL connection string. Use the database connection details for that environment. A developer's localhost database is separate from the deployed app. The database role needs schema creation permission for setup. After setup, ordinary operation needs read and insert access to games, game_players and rounds, plus read access to user_profiles.
 
 Overview counts pairings since startup. Games includes waiting hosts. Open a game for its live overlay, both accepted positions, accuracy, source, sample age, separation, trigger radius and pause state. Disconnecting a paired client allows it to resume within 60 seconds. Ending a game removes both roles.
 
@@ -34,13 +34,15 @@ Overview counts pairings since startup. Games includes waiting hosts. Open a gam
 
 Edit [the Drizzle schema](src/db/schema.ts), run `npm run db:generate -- --name=short_description`, and review the generated SQL. Commit the SQL, journal and snapshots together. Never edit an applied migration. Run `npm run db:check` and `npm run test:history` before pushing.
 
+The build runs `npm run db:check` to verify the migration files and compare the latest snapshot with the TypeScript schema. A missing migration stops the build. After migration, the deployment job checks column types, nullability and constraints against PostgreSQL. The admin page reports incompatible tables as unknown and history writes stop until the schema is repaired.
+
 For local setup, set `DATABASE_URL` in the environment or the ignored local `.env`, then run `npm run build` and `npm run db:migrate`. Admin setup uses the same migrations on an empty database. Server startup never runs DDL.
 
 DigitalOcean runs the [migrate job](config/migrate-job.json) before deploying the web service. This file is the component definition, not a full app spec. Keep the job on the same branch as the API, with the same managed PostgreSQL URL and CA bindings. A failure stops the rollout. Inspect the job log and resolve the cause before retrying. The job needs table creation and ownership rights. Use additive changes compatible with the currently running API, and remove old columns only in a later release.
 
-The runner serializes upgrades with a PostgreSQL advisory lock and checks the journal against `public.__hidrseekr_migrations`. The baseline adopts recognized Phase 1 tables. The scoring migration preserves existing rows and leaves unknown historical scores null. No manual scoring SQL is needed.
+The runner serializes upgrades with a PostgreSQL advisory lock and checks the journal against `public.__hidrseekr_migrations`. The [database baseline](docs/DATABASE_BASELINE_PLAN.md) starts with `0000_initial.sql`. The application tables are `users`, `user_identities`, `user_profiles`, `games`, `game_players` and `rounds`. Account sign-in is a separate feature. Current games use guest player numbers in saved history. Live names still appear on the scorecard.
 
-Completed sessions record timing, round count, end reason and player names, total hiding seconds and per-player message counts by initial role in `phase1_games` and `phase1_players`. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
+At game end the server saves the game, per-player messages and totals, and each started round in one transaction. Round durations use credited milliseconds. Confirmed finds end at photo receipt. Interrupted rounds preserve the last score. Admin shows Games, Players and Rounds. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
 
 ## Two-phone questions
 

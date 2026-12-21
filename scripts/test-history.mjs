@@ -66,66 +66,107 @@ try {
   assert.equal((await db()).status, "ready");
   assert.equal(await setup(), 409);
   history = new History(url);
-  history.save({
-    id: randomUUID(),
+  const gameId = randomUUID();
+  const game = {
+    id: gameId,
     started: 1000,
-    ended: 2000,
-    reason: "admin",
-    rounds: 2,
+    ended: 9000,
+    reason: "finished",
     players: [
-      { id: 2, name: "Avery", seconds: 91 },
-      { id: 1, name: "O’Neil", seconds: 75 },
+      { id: 1, hidingMs: 3000 },
+      { id: 2, hidingMs: 2200 },
+    ],
+    rounds: [
+      { number: 1, hider: 1, started: 1000, ended: 2999, hidingMs: 1999, outcome: "completed" },
+      { number: 2, hider: 2, started: 3500, ended: 5700, hidingMs: 2200, outcome: "completed" },
+      { number: 3, hider: 1, started: 6000, ended: 7001, hidingMs: 1001, outcome: "completed" },
     ],
     hostMessages: 11,
     seekerMessages: 2,
-  });
+  };
+  history.save(game);
   for (let i = 0; i < 50 && !(await db()).counts.games; i++)
     await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual((await db()).counts, { games: 1, players: 2 });
-  assert.equal((await (await call("database?table=players")).json()).rows[0].messages, 11);
-  const result = (await (await call("database?table=players")).json()).rows;
+  assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
+  const players = async () => (await (await call("database?table=players")).json()).rows;
   assert.deepEqual(
-    result.map((p) => [p.player_name, p.hiding_seconds]),
+    (await players()).map((p) => [p.player_name, Number(p.hiding_ms), p.messages]),
     [
-      ["O’Neil", 75],
-      ["Avery", 91],
+      ["Player-1", 3000, 11],
+      ["Player-2", 2200, 2],
     ],
   );
+  const rows = (await (await call("database?table=rounds")).json()).rows;
+  assert.deepEqual(
+    rows.map((r) => [r.hider_number, Number(r.hiding_ms)]),
+    [
+      [1, 1999],
+      [2, 2200],
+      [1, 1001],
+    ],
+  );
+  const user = (await client.query("INSERT INTO users DEFAULT VALUES RETURNING id")).rows[0].id;
+  await client.query("INSERT INTO user_identities VALUES ('apple','abc',$1), ('other','abc',$1)", [
+    user,
+  ]);
+  await assert.rejects(
+    client.query("INSERT INTO user_identities SELECT 'apple','abc',id FROM users"),
+    /duplicate key/,
+  );
+  await client.query("INSERT INTO user_profiles(user_id,display_name) VALUES ($1,'Avery')", [user]);
+  await client.query("UPDATE game_players SET user_id=$1 WHERE player_number=1", [user]);
+  assert.equal((await players())[0].player_name, "Avery");
+  await client.query("UPDATE user_profiles SET display_name='Sam'");
+  assert.equal((await players())[0].player_name, "Sam");
+  assert.equal(Number((await players())[0].hiding_ms), 3000);
+  await assert.rejects(client.query("UPDATE rounds SET hider_number=3"), /foreign key/);
+  await assert.rejects(client.query("UPDATE rounds SET hiding_ms=-1"), /check constraint/);
+  await assert.rejects(
+    client.query("UPDATE rounds SET ended_at=started_at - interval '1 second'"),
+    /check constraint/,
+  );
+  history.save({ ...game, id: randomUUID(), rounds: [{ ...game.rounds[0], hider: 3 }] });
+  for (let i = 0; i < 50 && !(await history.inspect("games", 0)).failedWrites; i++)
+    await new Promise((r) => setTimeout(r, 20));
+  assert.equal((await history.inspect("games", 0)).failedWrites, 1);
+  assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
   const migrate = () =>
     execFileSync(process.execPath, ["dist/src/migrate.js"], {
       env: { ...process.env, DATABASE_URL: url },
       encoding: "utf8",
       stdio: "pipe",
     });
-  assert.match(migrate(), /Applied 0 migrations/);
-  await client.query("DROP TABLE public.__hidrseekr_migrations");
-  assert.match(migrate(), /Applied 2 migrations/);
-  assert.equal(
-    (await client.query("SELECT max(hiding_seconds) AS t FROM phase1_players")).rows[0].t,
-    91,
+  assert.match(migrate(), /Applied 0 migrations, verified 1/);
+  async function rejectDrift(change, message, repair) {
+    await client.query("ALTER TABLE game_players " + change);
+    assert.throws(migrate, message);
+    assert.equal((await db()).status, "unknown");
+    await client.query("ALTER TABLE game_players " + repair);
+    assert.equal((await db()).status, "ready");
+  }
+  await rejectDrift(
+    "ALTER COLUMN messages TYPE bigint",
+    /Incompatible column game_players.messages/,
+    "ALTER COLUMN messages TYPE integer",
   );
-  await client.query("DROP TABLE public.__hidrseekr_migrations");
-  await client.query(
-    "ALTER TABLE phase1_players DROP COLUMN player_name, DROP COLUMN hiding_seconds",
+  await rejectDrift(
+    "ADD COLUMN extra integer NOT NULL DEFAULT 0",
+    /Unexpected required column/,
+    "DROP COLUMN extra",
   );
-  await client.query("ALTER TABLE phase1_players RENAME COLUMN messages TO unknown");
-  assert.throws(migrate, /Unrecognized HidrSeekr history schema/);
-  assert.equal((await client.query("SELECT * FROM public.__hidrseekr_migrations")).rowCount, 0);
-  await client.query("ALTER TABLE phase1_players RENAME COLUMN unknown TO messages");
-  assert.match(migrate(), /Applied 2 migrations/);
-  assert.match(migrate(), /Applied 0 migrations/);
-  assert.equal((await db()).counts.players, 2);
-  const saved = await client.query(
-    "SELECT * FROM phase1_players WHERE player_name IS NULL AND hiding_seconds IS NULL",
+  await rejectDrift(
+    "ALTER COLUMN messages DROP NOT NULL",
+    /Incompatible column game_players.messages/,
+    "ALTER COLUMN messages SET NOT NULL",
   );
-  assert.equal(saved.rowCount, 2);
-  assert.deepEqual(
-    saved.rows.map((p) => p.messages).sort((a, b) => a - b),
-    [2, 11],
+  await rejectDrift(
+    "ADD CONSTRAINT positive CHECK (messages > 0)",
+    /Incompatible constraints/,
+    "DROP CONSTRAINT positive",
   );
-  console.log(
-    "Passed fresh setup, scored and legacy adoption, unknown-schema rejection and replay checks",
-  );
+  await client.query("UPDATE __hidrseekr_migrations SET hash='changed'");
+  assert.throws(migrate, /Migration history differs/);
+  console.log("Passed fresh setup, replay, history, profiles, rollback and schema drift checks");
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));
   await history?.close();

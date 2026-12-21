@@ -1,3 +1,4 @@
+import { inspectSchema } from "./validate.js";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
@@ -15,12 +16,8 @@ export async function migrateHistory(client: Client | PoolClient, emptyOnly = fa
   await client.query("SET lock_timeout TO '10s'");
   await client.query("SELECT pg_advisory_lock(17353214)");
   try {
-    if (emptyOnly) {
-      const existing = await client.query(
-        "SELECT to_regclass('public.phase1_games') AS games, to_regclass('public.phase1_players') AS players",
-      );
-      if (existing.rows[0].games || existing.rows[0].players) return false;
-    }
+    const db = drizzle(client);
+    if (emptyOnly && (await inspectSchema(db)).status !== "empty") return false;
     const files = readMigrationFiles(config);
     if (!files.length) throw new Error("Missing migration files");
     async function verifyLedger() {
@@ -40,14 +37,11 @@ export async function migrateHistory(client: Client | PoolClient, emptyOnly = fa
       "SELECT to_regclass('public.__hidrseekr_migrations') AS name",
     );
     const before = ledger.rows[0].name ? await verifyLedger() : 0;
-    await migrate(drizzle(client), config);
+    await migrate(db, config);
     if ((await verifyLedger()) !== files.length) throw new Error("Incomplete migration history");
-    await client.query(
-      "SELECT id, started, ended, rounds, reason FROM public.phase1_games LIMIT 0",
-    );
-    await client.query(
-      "SELECT game_id, role, messages, player_name, hiding_seconds FROM public.phase1_players LIMIT 0",
-    );
+    const layout = await inspectSchema(db);
+    if (layout.status !== "ready")
+      throw new Error(layout.status === "empty" ? "Missing history tables" : layout.problem);
     console.log(
       `History ready. Applied ${files.length - before} migrations, verified ${files.length}.`,
     );

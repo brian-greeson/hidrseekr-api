@@ -1,11 +1,11 @@
 {
-  "id": "3a3c5e9d-0887-4d1c-ac94-374be791c784",
+  "id": "1a8fc722-3ac5-4313-81ed-7bc6a9509b16",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
-    "public.phase1_games": {
-      "name": "phase1_games",
+    "public.games": {
+      "name": "games",
       "schema": "",
       "columns": {
         "id": {
@@ -14,70 +14,127 @@
           "primaryKey": true,
           "notNull": true
         },
-        "started": {
-          "name": "started",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "ended": {
-          "name": "ended",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "rounds": {
-          "name": "rounds",
+        "host_player_number": {
+          "name": "host_player_number",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
-        "reason": {
-          "name": "reason",
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "round_count": {
+          "name": "round_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "end_reason": {
+          "name": "end_reason",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "games_ended_idx": {
+          "name": "games_ended_idx",
+          "columns": [
+            {
+              "expression": "ended_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {},
+      "checkConstraints": {
+        "games_host": {
+          "name": "games_host",
+          "value": "host_player_number > 0"
+        },
+        "games_count": {
+          "name": "games_count",
+          "value": "round_count >= 0"
+        },
+        "games_time": {
+          "name": "games_time",
+          "value": "ended_at >= started_at"
+        }
+      },
       "isRLSEnabled": false
     },
-    "public.phase1_players": {
-      "name": "phase1_players",
+    "public.user_identities": {
+      "name": "user_identities",
       "schema": "",
       "columns": {
-        "game_id": {
-          "name": "game_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "role": {
-          "name": "role",
+        "provider": {
+          "name": "provider",
           "type": "text",
           "primaryKey": false,
           "notNull": true
         },
-        "messages": {
-          "name": "messages",
-          "type": "integer",
+        "subject": {
+          "name": "subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "identity_user_idx": {
+          "name": "identity_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
-        "phase1_players_game_id_phase1_games_id_fk": {
-          "name": "phase1_players_game_id_phase1_games_id_fk",
-          "tableFrom": "phase1_players",
-          "tableTo": "phase1_games",
+        "user_identities_user_id_users_id_fk": {
+          "name": "user_identities_user_id_users_id_fk",
+          "tableFrom": "user_identities",
+          "tableTo": "users",
           "columnsFrom": [
-            "game_id"
+            "user_id"
           ],
           "columnsTo": [
             "id"
@@ -87,14 +144,304 @@
         }
       },
       "compositePrimaryKeys": {
-        "phase1_players_game_id_role_pk": {
-          "name": "phase1_players_game_id_role_pk",
+        "user_identities_provider_subject_pk": {
+          "name": "user_identities_provider_subject_pk",
           "columns": [
-            "game_id",
-            "role"
+            "provider",
+            "subject"
           ]
         }
       },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "identity_provider": {
+          "name": "identity_provider",
+          "value": "btrim(provider) <> ''"
+        },
+        "identity_subject": {
+          "name": "identity_subject",
+          "value": "btrim(subject) <> ''"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.game_players": {
+      "name": "game_players",
+      "schema": "",
+      "columns": {
+        "game_id": {
+          "name": "game_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "player_number": {
+          "name": "player_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "messages": {
+          "name": "messages",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hiding_ms": {
+          "name": "hiding_ms",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "player_history_idx": {
+          "name": "player_history_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "game_players_game_id_games_id_fk": {
+          "name": "game_players_game_id_games_id_fk",
+          "tableFrom": "game_players",
+          "tableTo": "games",
+          "columnsFrom": [
+            "game_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "game_players_user_id_user_profiles_user_id_fk": {
+          "name": "game_players_user_id_user_profiles_user_id_fk",
+          "tableFrom": "game_players",
+          "tableTo": "user_profiles",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "user_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "game_players_game_id_player_number_pk": {
+          "name": "game_players_game_id_player_number_pk",
+          "columns": [
+            "game_id",
+            "player_number"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "player_number_positive": {
+          "name": "player_number_positive",
+          "value": "player_number > 0"
+        },
+        "player_messages": {
+          "name": "player_messages",
+          "value": "messages >= 0"
+        },
+        "player_time": {
+          "name": "player_time",
+          "value": "hiding_ms >= 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.user_profiles": {
+      "name": "user_profiles",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "display_name": {
+          "name": "display_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "user_profiles_user_id_users_id_fk": {
+          "name": "user_profiles_user_id_users_id_fk",
+          "tableFrom": "user_profiles",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "profile_name": {
+          "name": "profile_name",
+          "value": "btrim(display_name) <> ''"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.rounds": {
+      "name": "rounds",
+      "schema": "",
+      "columns": {
+        "game_id": {
+          "name": "game_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "round_number": {
+          "name": "round_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hider_number": {
+          "name": "hider_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ended_at": {
+          "name": "ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hiding_ms": {
+          "name": "hiding_ms",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "rounds_game_id_hider_number_game_players_game_id_player_number_fk": {
+          "name": "rounds_game_id_hider_number_game_players_game_id_player_number_fk",
+          "tableFrom": "rounds",
+          "tableTo": "game_players",
+          "columnsFrom": [
+            "game_id",
+            "hider_number"
+          ],
+          "columnsTo": [
+            "game_id",
+            "player_number"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "rounds_game_id_round_number_pk": {
+          "name": "rounds_game_id_round_number_pk",
+          "columns": [
+            "game_id",
+            "round_number"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "round_number_positive": {
+          "name": "round_number_positive",
+          "value": "round_number > 0"
+        },
+        "round_time": {
+          "name": "round_time",
+          "value": "ended_at >= started_at"
+        },
+        "round_duration": {
+          "name": "round_duration",
+          "value": "hiding_ms >= 0"
+        },
+        "round_outcome": {
+          "name": "round_outcome",
+          "value": "outcome = 'completed' OR outcome = 'interrupted'"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.users": {
+      "name": "users",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

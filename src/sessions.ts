@@ -3,7 +3,7 @@ import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
 
-import { playerName } from "./scoring.js";
+import { playerName, type RoundResult } from "./scoring.js";
 import { Game, exact, record, type Message } from "./game.js";
 function fields(m: Message, ...keys: string[]) {
   return exact(m, "type", ...keys);
@@ -16,9 +16,9 @@ export type Summary = {
   id: string;
   started: number;
   ended: number;
-  rounds: number;
+  rounds: RoundResult[];
   reason: string;
-  players: Game["board"]["players"];
+  players: { id: number; hidingMs: number }[];
   hostMessages: number;
   seekerMessages: number;
 };
@@ -141,17 +141,19 @@ export class Sessions {
   }
 
   private end(s: Session, reason: string, byAdmin = false) {
-    if (s.started !== undefined)
+    if (s.started !== undefined) {
+      const ended = this.now();
+      s.game.tick(ended);
       this.archive?.({
         id: s.id,
         started: s.started,
-        ended: this.now(),
-        rounds: s.game.scoring.round,
-        players: s.game.board.players,
+        ended,
+        ...s.game.scoring.history(s.game.questions.elapsedMs, ended),
         reason: byAdmin ? "admin" : reason,
         hostMessages: s.hostMessages,
         seekerMessages: s.seekerMessages,
       });
+    }
     this.clearPhotos(s);
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);

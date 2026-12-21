@@ -7,7 +7,7 @@
     "node": "25.9.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "npm run db:check && tsc -p tsconfig.json",
     "dev": "tsx watch --env-file-if-exists=.env src/index.ts",
     "start": "node --env-file-if-exists=.env dist/src/index.js",
     "test": "vitest run",
@@ -16,7 +16,7 @@
     "smoke": "npm run build && node scripts/smoke.mjs",
     "test:history": "npm run build && node scripts/test-history.mjs",
     "db:generate": "drizzle-kit generate",
-    "db:check": "drizzle-kit check",
+    "db:check": "drizzle-kit check && node --import tsx scripts/check-migrations.mjs",
     "db:migrate": "node --env-file-if-exists=.env dist/src/migrate.js"
   },
   "author": "Mountain Sentry",

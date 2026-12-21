@@ -5,15 +5,8 @@
     {
       "idx": 0,
       "version": "7",
-      "when": 1797861370218,
-      "tag": "0000_history",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1797861370476,
-      "tag": "0001_scoring",
+      "when": 1797863540218,
+      "tag": "0000_initial",
       "breakpoints": true
     }
   ]
