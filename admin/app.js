@@ -38,7 +38,7 @@ const action = (kind, id, label) =>
   `<button class="red" data-action="${kind}" data-id="${id}">${label}</button>`;
 const badge = (status) => `<span class="badge ${status}">${status}</span>`;
 let revision = 0,
-  pending,
+  pendingPath,
   loading = false,
   lastHtml = "";
 function gate() {
@@ -175,13 +175,13 @@ function details(g, { state: s, host, seeker, distanceM, triggerM }) {
 }
 function database(d, kind, page) {
   if (d.status === "empty")
-    return '<article class="pad"><h2>Empty database</h2><p>Create the account and game history tables.</p><button data-action="empty">Create tables</button></article>';
+    return empty("Database tables missing", "Check the database migration job.");
   if (d.status !== "ready")
     return panel(
       "Game history",
       "",
       d.status === "unknown"
-        ? empty("Unrecognized schema", "Setup is disabled to protect existing data.")
+        ? empty("Unrecognized schema", "Check the migration logs and database schema.")
         : empty("Database not configured", "Set DATABASE_URL to connect PostgreSQL."),
     );
   const duration = (ms) =>
@@ -309,21 +309,12 @@ $("content").onclick = (e) => {
   const button = e.target.closest("[data-action]");
   if (!button) return;
   const { action, id } = button.dataset;
-  const setup = action === "empty";
   const description = {
-    empty: "Create two empty tables for game and player history.",
     disconnect:
       "Close this connection. A paired phone can reconnect within 60 seconds. Disconnecting a waiting host closes its session.",
     end: "Close this session for both phones. They will have to pair again.",
   };
-  pending = {
-    path: setup
-      ? "database/setup"
-      : action === "end"
-        ? "games/" + id + "/end"
-        : "clients/" + id + "/disconnect",
-    body: setup ? { confirm: "CREATE" } : {},
-  };
+  pendingPath = action === "end" ? "games/" + id + "/end" : "clients/" + id + "/disconnect";
   $("question").textContent = button.textContent + "?";
   $("description").textContent = description[action];
   $("proceed").textContent = button.textContent;
@@ -336,7 +327,7 @@ $("confirmation").onsubmit = async (e) => {
 
   $("proceed").disabled = true;
   try {
-    await api(pending.path, pending.body);
+    await api(pendingPath, {});
     dialog.close();
     await refresh(true);
   } catch (e) {

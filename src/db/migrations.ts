@@ -2,7 +2,7 @@ import { inspectSchema } from "./validate.js";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import type { Client, PoolClient } from "pg";
+import type { Client } from "pg";
 
 const config = {
   migrationsFolder: "./drizzle",
@@ -11,13 +11,12 @@ const config = {
 };
 
 // Use one dedicated connection. The lock covers Drizzle's ledger read as well as its writes.
-export async function migrateHistory(client: Client | PoolClient, emptyOnly = false) {
+export async function migrateHistory(client: Client) {
   await client.query("SET search_path TO public");
   await client.query("SET lock_timeout TO '10s'");
   await client.query("SELECT pg_advisory_lock(17353214)");
   try {
     const db = drizzle(client);
-    if (emptyOnly && (await inspectSchema(db)).status !== "empty") return false;
     const files = readMigrationFiles(config);
     if (!files.length) throw new Error("Missing migration files");
     async function verifyLedger() {
@@ -45,7 +44,6 @@ export async function migrateHistory(client: Client | PoolClient, emptyOnly = fa
     console.log(
       `History ready. Applied ${files.length - before} migrations, verified ${files.length}.`,
     );
-    return true;
   } finally {
     await client.query("SELECT pg_advisory_unlock(17353214)");
   }

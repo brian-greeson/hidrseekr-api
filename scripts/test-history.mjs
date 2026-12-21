@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Client } from "pg";
+import journal from "../drizzle/meta/_journal.json" with { type: "json" };
 import { createRelayServer } from "../dist/src/relay.js";
 import { Sessions } from "../dist/src/sessions.js";
 import { History } from "../dist/src/history.js";
@@ -56,16 +57,19 @@ try {
       ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
     });
   const db = async () => (await call("database")).json();
-  const setup = async (confirm = "CREATE") => (await call("database/setup", { confirm })).status;
-  assert.equal(await setup(), 401);
+  const migrate = () =>
+    execFileSync(process.execPath, ["dist/src/migrate.js"], {
+      env: { ...process.env, DATABASE_URL: url },
+      encoding: "utf8",
+      stdio: "pipe",
+    });
   cookie = (await call("login", { password: process.env.ADMIN_PASSWORD })).headers
     .get("set-cookie")
     .split(";")[0];
   assert.equal((await db()).status, "empty");
-  assert.equal(await setup(""), 400);
-  assert.equal(await setup(), 204);
+  const count = journal.entries.length;
+  assert.ok(migrate().includes(`Applied ${count} migrations, verified ${count}.`));
   assert.equal((await db()).status, "ready");
-  assert.equal(await setup(), 409);
   history = new History(url);
   // Exercise the relay's actual archive callback, including role changes.
   let now = 0,
@@ -170,13 +174,7 @@ try {
     await new Promise((r) => setTimeout(r, 20));
   assert.equal((await history.inspect("games", 0)).failedWrites, 1);
   assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
-  const migrate = () =>
-    execFileSync(process.execPath, ["dist/src/migrate.js"], {
-      env: { ...process.env, DATABASE_URL: url },
-      encoding: "utf8",
-      stdio: "pipe",
-    });
-  assert.match(migrate(), /Applied 0 migrations, verified 1/);
+  assert.ok(migrate().includes(`Applied 0 migrations, verified ${count}.`));
   async function rejectDrift(change, message, repair) {
     await client.query("ALTER TABLE game_players " + change);
     assert.throws(migrate, message);
@@ -206,7 +204,7 @@ try {
   );
   await client.query("UPDATE __hidrseekr_migrations SET hash='changed'");
   assert.throws(migrate, /Migration history differs/);
-  console.log("Passed fresh setup, replay, history, profiles, rollback and schema drift checks");
+  console.log("Passed fresh migration, replay, history, profiles, rollback and schema drift checks");
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));
   await history?.close();

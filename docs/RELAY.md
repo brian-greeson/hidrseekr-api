@@ -73,4 +73,6 @@ Each map payload includes `score` with `me`, `hider`, `round`, and `players`. Ea
 
 Count active time from round start, including any head start. The server freezes the displayed score when it receives the authenticated Found request. Processing and confirmation time do not count on acceptance. Failed uploads and rejected photos restore uninterrupted active time. Developer pauses never count. Keep fractions across rounds before displaying whole seconds.
 
-Either player may request the next round. Between rounds only player 1 can send the input action `endGame` with no extra fields. Both receive `ended` with reason `finished` and their own final `score`. All players at the highest whole-second total win. Leave and timeout close the session without declaring winners. Configured PostgreSQL history stores the name and score under each player's initial role.
+Either player may request the next round. Between rounds only player 1 can send the input action `endGame` with no extra fields. Both receive `ended` with reason `finished` and their own final `score`. All players at the highest whole-second total win. Leave and timeout close the session without declaring winners.
+
+When PostgreSQL is configured, the server saves each player's cumulative hiding time and message count by player number. Player numbers stay with the same person across role changes. Each started round records the hider, timing, outcome and credited milliseconds. History displays the current profile name for linked players and `Player-1`, `Player-2`, etc. for guests.

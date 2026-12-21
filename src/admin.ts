@@ -105,10 +105,6 @@ export function adminRouter(
       ),
     );
   });
-  router.post("/database/setup", async (req, res) => {
-    if (req.body?.confirm !== "CREATE") return res.sendStatus(400);
-    res.sendStatus((await history.setup()) ? 204 : 409);
-  });
   const handleError: express.ErrorRequestHandler = (_err, _req, res, _next) => {
     res.sendStatus(500);
   };

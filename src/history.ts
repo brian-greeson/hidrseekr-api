@@ -1,7 +1,6 @@
 import { Pool } from "pg";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { games, players, rounds } from "./db/schema.js";
-import { migrateHistory } from "./db/migrations.js";
 import { sql } from "drizzle-orm";
 import { inspectSchema } from "./db/validate.js";
 import type { Summary } from "./sessions.js";
@@ -52,16 +51,6 @@ export class History {
     };
   }
 
-  async setup() {
-    if (!this.pool) return false;
-    const client = await this.pool.connect();
-    try {
-      return await migrateHistory(client, true);
-    } finally {
-      client.release(true);
-    }
-  }
-
   save(game: Summary) {
     if (!this.db) return;
     // Never block live play on PostgreSQL, or build an unbounded write queue.
@@ -71,7 +60,7 @@ export class History {
     }
     void this.db
       .transaction(async (tx) => {
-        if ((await inspectSchema(tx)).status !== "ready") throw Error("History schema needs setup");
+        if ((await inspectSchema(tx)).status !== "ready") throw Error("History schema is not ready");
         await tx.insert(games).values({
           id: game.id,
           started: new Date(game.started),
