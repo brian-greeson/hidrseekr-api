@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Client } from "pg";
 import { createRelayServer } from "../dist/src/relay.js";
+import { Sessions } from "../dist/src/sessions.js";
 import { History } from "../dist/src/history.js";
 import { randomUUID } from "node:crypto";
 
@@ -66,25 +67,64 @@ try {
   assert.equal((await db()).status, "ready");
   assert.equal(await setup(), 409);
   history = new History(url);
-  const gameId = randomUUID();
-  const game = {
-    id: gameId,
-    started: 1000,
-    ended: 9000,
-    reason: "finished",
-    players: [
-      { id: 1, hidingMs: 3000 },
-      { id: 2, hidingMs: 2200 },
-    ],
-    rounds: [
-      { number: 1, hider: 1, started: 1000, ended: 2999, hidingMs: 1999, outcome: "completed" },
-      { number: 2, hider: 2, started: 3500, ended: 5700, hidingMs: 2200, outcome: "completed" },
-      { number: 3, hider: 1, started: 6000, ended: 7001, hidingMs: 1001, outcome: "completed" },
-    ],
-    hostMessages: 11,
-    seekerMessages: 2,
+  // Exercise the relay's actual archive callback, including role changes.
+  let now = 0,
+    game;
+  const sessions = new Sessions(
+    () => now,
+    (summary) => {
+      game = summary;
+      history.save(summary);
+    },
+  );
+  const phone = () => ({
+    open: true,
+    ip: "127.0.0.1",
+    transit: 0,
+    send() {},
+    error(code) {
+      assert.fail(code);
+    },
+    socket: { close() {} },
+  });
+  const host = phone(),
+    friend = phone();
+  sessions.handle(host, { type: "create", name: "First" }, now);
+  const session = host.session;
+  sessions.handle(friend, { type: "join", code: session.code, name: "Second" }, now);
+  sessions.handle(
+    host,
+    { type: "decide", requestId: session.pending.requestId, approve: true },
+    now,
+  );
+  const input = (phone, action, extra = {}) => {
+    const role = phone === session.host ? "host" : "seeker";
+    sessions.handle(
+      phone,
+      {
+        type: "input",
+        sessionId: session.id,
+        roundId: session.game.roundId,
+        seq: session.game.next[role],
+        payload: { action, ...extra },
+      },
+      now,
+    );
   };
-  history.save(game);
+  for (const player of [host, friend]) input(player, "source", { source: "Manual" });
+  for (const duration of [1999, 2200, 1001]) {
+    if (session.game.status === "complete") input(host, "nextRound");
+    now += 100;
+    input(session.host, "start");
+    now += duration;
+    session.game.tick(now);
+    session.game.scoring.freeze(session.game.questions.elapsedMs, now);
+    session.game.find = { id: "found", status: "pending" };
+    now += 500;
+    input(session.host, "confirmFind", { findId: "found" });
+  }
+  input(host, "endGame");
+  assert.equal(game.reason, "finished");
   for (let i = 0; i < 50 && !(await db()).counts.games; i++)
     await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
@@ -92,8 +132,8 @@ try {
   assert.deepEqual(
     (await players()).map((p) => [p.player_name, Number(p.hiding_ms), p.messages]),
     [
-      ["Player-1", 3000, 11],
-      ["Player-2", 2200, 2],
+      ["Player-1", 3000, 8],
+      ["Player-2", 2200, 3],
     ],
   );
   const rows = (await (await call("database?table=rounds")).json()).rows;

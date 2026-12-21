@@ -1,6 +1,6 @@
 # HidrSeekr database baseline
 
-Replace the alpha history schema with one Drizzle migration, `0000_initial.sql`. Existing alpha data can be discarded. This baseline prepares for Sign in with Apple. The sign-in flow comes next.
+The database now starts with one Drizzle migration, `0000_initial.sql`. All players are guests until the separate sign-in feature launches. The account and guest claim flows below describe that future feature.
 
 ## Accounts and guest play
 
@@ -40,9 +40,8 @@ Use the HidrSeekr account ID for profiles, history, achievements and future purc
 - Record interrupted rounds separately from completed rounds. Preserve the server’s score at game end. Declare winners only for finished games.
 - Save the game, players and rounds together in one transaction at game end. Index games by end time and player history by user ID. Keep GPS data and photos out of these tables.
 
-## One-time cutover
+## Alpha cutover completed
 
-1. Update the API, admin history, schema checks and tests for the six tables. Replace the old SQL, journal and snapshots with one Drizzle-generated baseline. Remove legacy adoption logic.
-2. Test a fresh install and a second migration run against disposable PostgreSQL. Check that two sign-in methods can share one user and that the same provider identity cannot belong to two users. Verify a game with a guest is included in the host’s history, a profile rename appears in past results without changing scores, round totals match live scoring and invalid records fail. When sign-in launches, test guest claims, retries, cancellation, expiry on dismissal and attempts to claim another player’s result.
-3. Pause history writes for the cutover. Confirm the target database and drop only `phase1_players`, `phase1_games` and `public.__hidrseekr_migrations`. Keep the reset out of recurring deployments.
-4. Let the DigitalOcean pre-deployment job apply the baseline. Verify the deployment, migration ledger and a saved multi-round game. Keep the build and database validation checks for future migrations.
+The one-time DigitalOcean job checked the database and both prior migration hashes, locked the old tables, applied the new schema and tested a two-round write inside a savepoint. It rolled back the sample data and replaced the old history tables and ledger in one transaction. Future deployments use the standard Drizzle migrator and verify the ledger and schema.
+
+The disposable PostgreSQL test exercises a three-round relay session, profile renames, multiple providers, guest history, transaction rollback and schema drift. When sign-in launches, add tests for guest claims, retries, cancellation, expiry on dismissal and attempts to claim another player’s result.
