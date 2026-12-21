@@ -100,6 +100,7 @@ test("input quality, bounds, wrong role and explicit hold", () => {
   send("seeker", { ...gps, coordinate: [41, -110] });
   expect(game.players.seeker.issue).toBe("outside");
   send("seeker", { ...gps, capturedMs: 101 });
+  expect(send("host", { action: "headStart", minutes: 0 })).toBeUndefined();
   expect(send("host", { action: "start" })).toBe("tooClose");
   expect(send("seeker", { action: "source", source: "Auto" })).toBe("invalidPayload");
   expect(send("host", { action: "tune", settings: { ...game.engine.settings, trigger: 0 } })).toBe(

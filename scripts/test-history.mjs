@@ -115,6 +115,7 @@ try {
       now,
     );
   };
+  input(host, "headStart", { minutes: 0 });
   for (const player of [host, friend]) input(player, "source", { source: "Manual" });
   for (const duration of [1999, 2200, 1001]) {
     if (session.game.status === "complete") input(host, "nextRound");
@@ -136,7 +137,7 @@ try {
   assert.deepEqual(
     (await players()).map((p) => [p.player_name, Number(p.hiding_ms), p.messages]),
     [
-      ["Player-1", 3000, 8],
+      ["Player-1", 3000, 9],
       ["Player-2", 2200, 3],
     ],
   );

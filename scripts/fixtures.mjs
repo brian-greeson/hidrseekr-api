@@ -1,6 +1,7 @@
 import { Game } from "../dist/src/game.js";
 import { writeFileSync } from "node:fs";
 const g = new Game();
+g.headStartMinutes = 0;
 const sessionId = "example";
 const examples = { created: { type: "created", sessionId, token: "sample", code: "004201" } };
 g.publish(0, sessionId, (role, message) => (examples[role] = message), true);

@@ -87,6 +87,7 @@ test("history excludes pauses and unstarted turns", () => {
   }
   game.engine.host = [0, 0];
   game.engine.seeker = [2000, 0];
+  input("headStart", 100, { minutes: 0 });
   input("start", 100);
   input("pause", 1100);
   input("continue", 6100);

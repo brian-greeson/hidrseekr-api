@@ -12,6 +12,7 @@ function round() {
     );
   for (const role of ["host", "seeker"] as const)
     expect(send(role, { action: "source", source: "Manual" })).toBeUndefined();
+  expect(send("host", { action: "headStart", minutes: 0 })).toBeUndefined();
   expect(send("host", { action: "start" })).toBeUndefined();
   return { game, send, q: game.questions, g: game.engine };
 }

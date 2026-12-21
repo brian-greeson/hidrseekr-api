@@ -182,6 +182,19 @@ export class Engine {
       this.idle = 0;
     } else this.restart();
   }
+  // Reflect automatic movement at the square edges without touching Chase state.
+  freeTravel(seconds: number, mph: number) {
+    const next: Point = [...this.host];
+    for (const i of [0, 1] as const) {
+      const x = this.host[i] + this.direction[i] * mph * 0.44704 * seconds;
+      if (Math.abs(x) <= half) { next[i] = x; continue; }
+      const span = 4 * half;
+      const offset = ((x + half) % span + span) % span;
+      next[i] = half - Math.abs(offset - 2 * half);
+      if (offset > 2 * half) this.direction[i] *= -1;
+    }
+    this.host = next;
+  }
   advance(time: number, mph?: number) {
     const dt = Math.max(0, time - this.last);
     this.last = Math.max(time, this.last);

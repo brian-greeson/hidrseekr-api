@@ -1,3 +1,4 @@
+import { HeadStart, waitingRadius } from "./head-start.js";
 import { Scoring } from "./scoring.js";
 import { Questions } from "./questions.js";
 import { randomInt } from "node:crypto";
@@ -79,13 +80,20 @@ class Player {
 }
 export class Game {
   roundId = 1;
+  headStartMinutes = 5;
+  private durationLocked = false;
+  headStart?: HeadStart;
+  private get tooFar() {
+    return this.headStartMinutes > 0 && this.status === "waiting" && this.ready &&
+      this.engine.separation > waitingRadius;
+  }
   readonly scoring = new Scoring();
   private lastScore = -1;
   get board() { return this.scoring.board(this.questions.elapsedMs); }
   questions = new Questions();
   find?: { id: string; status: "pending" | "confirmed" | "rejected" };
   get canFind() {
-    return this.status === "playing" && !!this.engine.zone && this.find?.status !== "pending";
+    return !this.headStart && this.status === "playing" && !!this.engine.zone && this.find?.status !== "pending";
   }
   private clockAt = 0;
   private lastQuestions = "";
@@ -94,6 +102,17 @@ export class Game {
   private lastPreview: boolean | undefined;
   private advance(ms: number, speed?: number) {
     const q = this.questions;
+    if (this.headStart) {
+      const used = this.headStart.advance(Math.max(0, ms - this.clockAt));
+      q.elapsedMs += used;
+      this.clockAt += used;
+      if (speed) this.engine.freeTravel(used / 1000, speed);
+      if (!this.headStart.finished) return;
+      delete this.headStart;
+      this.engine.resume(this.clockAt / 1000);
+      this.engine.check();
+      q.sync(this.engine);
+    }
     const dt = Math.max(0, ms - this.clockAt);
     // A single tick can span both normal movement and an overdue penalty.
     if (q.elapsedMs < q.dueMs && q.elapsedMs + dt >= q.dueMs) {
@@ -129,6 +148,7 @@ export class Game {
     return (
       this.status === "waiting" &&
       this.ready &&
+      this.headStartMinutes === 0 &&
       this.engine.separation <= this.engine.settings.trigger
     );
   }
@@ -161,9 +181,12 @@ export class Game {
     // Restore both current positions before checking proximity. Never sweep a gap.
     const { host, seeker } = this.players;
     if (seeker.pending) g.seeker = seeker.pending;
-    if (host.pending) g.move(true, host.pending, true);
+    if (this.headStart) {
+      if (host.pending) g.host = host.pending;
+      this.headStart.locate(g.seeker);
+    } else if (host.pending) g.move(true, host.pending, true);
     host.pending = seeker.pending = undefined;
-    g.check();
+    if (!this.headStart) g.check();
   }
   tick(now: number) {
     if (this.status === "complete") return;
@@ -216,6 +239,7 @@ export class Game {
   }
   private reset() {
     this.scoring.reset();
+    delete this.headStart;
     delete this.find;
     this.questions = new Questions();
     this.roundId++;
@@ -240,7 +264,10 @@ export class Game {
     const jump = p.holding;
     p.holding = p.outdated = false;
     p.issue = null;
-    if (continuous) {
+    if (continuous && this.headStart) {
+      g[role] = point;
+      if (role === "seeker") this.headStart.locate(point);
+    } else if (continuous) {
       g.move(role === "host", point, jump);
       if (role === "host") {
         if (stop) g.stop();
@@ -284,6 +311,7 @@ export class Game {
         return;
       case "ask":
         if (
+          this.headStart ||
           this.find?.status === "pending" ||
           role !== "seeker" ||
           this.status !== "playing" ||
@@ -408,7 +436,7 @@ export class Game {
           for (const answer of this.questions.history) if (answer.center) answer.permanent = false;
           this.questions.sent = 0;
         }
-        g.tune(settings, this.status === "playing");
+        g.tune(settings, this.status === "playing" && !this.headStart);
         return;
       case "speed":
         if (!fields("speed") || !number(p.speed, 0, 10)) return bad;
@@ -416,6 +444,7 @@ export class Game {
         return;
       case "phase":
         if (
+          this.headStart ||
           this.find?.status === "pending" ||
           !fields("mode") ||
           this.status !== "playing" ||
@@ -424,9 +453,19 @@ export class Game {
           return bad;
         g.select(p.mode);
         return;
+      case "headStart":
+        if (this.durationLocked || this.status !== "waiting" || this.scoring.player(role) !== 1)
+          return "unauthorized";
+        if (!fields("minutes") || !number(p.minutes, 0, Number.MAX_SAFE_INTEGER / 60000) ||
+            !Number.isInteger(p.minutes)) return bad;
+        this.headStartMinutes = p.minutes;
+        return;
       case "start":
         if (!fields() || this.status !== "waiting" || !this.ready) return "notReady";
         if (this.close) return "tooClose";
+        if (this.tooFar) return "tooFar";
+        this.durationLocked = true;
+        if (this.headStartMinutes) this.headStart = new HeadStart([...g.host], this.headStartMinutes * 60000);
         this.chooseCenter = false;
         this.scoring.start(now);
         this.play(now);
@@ -454,6 +493,11 @@ export class Game {
     return {
       center: this.center,
       sideM: half * 2,
+      headStartMinutes: this.headStartMinutes,
+      headStart: this.headStart?.state,
+      waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.host.ready
+        ? { center: g.host, radiusM: waitingRadius } : undefined,
+      tooFar: this.tooFar,
       permanentQuestions: g.settings.permanentQuestions,
       status: this.status,
       phase: g.phase,
@@ -560,6 +604,7 @@ export class Game {
         // Never spread engine state into a player message.
         const payload = {
           ...common,
+          canEditDuration: !this.durationLocked && this.scoring.player(role) === 1,
           score: { ...board, me: this.scoring.player(role) },
           ...(this.find && { find: this.find }),
           questions,

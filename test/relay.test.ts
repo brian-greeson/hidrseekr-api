@@ -4,6 +4,12 @@ import { WebSocket } from "ws";
 import { vi, afterEach, beforeEach, expect, test } from "vitest";
 import { Client, createRelayServer } from "../src/relay.js";
 
+// Existing relay scenarios exercise immediate Chase and exact sequence numbers.
+vi.mock("../src/game.js", async (original) => {
+  const module = await original<typeof import("../src/game.js")>();
+  return { ...module, Game: class extends module.Game { override headStartMinutes = 0; } };
+});
+
 const images = new Map<string, Buffer>();
 let holdUpload: Promise<void> | undefined;
 let time = 100000;
@@ -183,6 +189,7 @@ async function maps(h: Phone, j: Phone) {
   expect(
     Object.keys(b.payload).every((k) =>
       [
+        "headStartMinutes", "canEditDuration", "tooFar", "waitingCircle", "headStart",
         "score",
         "accepted",
         "questions",
@@ -830,4 +837,30 @@ test("names and game ownership survive swaps, active time includes rejected revi
   expect(result.score.me).toBe(1);
   expect(result.score.players.map((p: { seconds: number }) => p.seconds)).toEqual([6, 6]);
   expect((await j.read("ended")).score).toEqual({ ...result.score, me: 2 });
+});
+
+test("paired head start blocks early Found without interrupting scoring", async () => {
+  const { h, j, sessionId, seekerToken } = await pair();
+  h.send("input", frame(sessionId, { action: "headStart", minutes: 1 }));
+  expect((await maps(h, j)).headStartMinutes).toBe(1);
+  h.send("input", frame(sessionId, manual, 2));
+  await maps(h, j);
+  j.send("input", frame(sessionId, manual));
+  expect((await maps(h, j)).tooFar).toBe(true);
+  j.send("input", frame(sessionId, { action: "manual", point: [-440, -460], ended: true }, 2));
+  expect((await maps(h, j)).tooFar).toBe(false);
+  h.send("input", frame(sessionId, { action: "start" }, 3));
+  expect((await maps(h, j)).headStart.seconds).toBe(60);
+  const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/find");
+  const response = await fetch(path, {
+    method: "PUT",
+    headers: { Authorization: "Bearer " + seekerToken, "Content-Type": "image/jpeg" },
+    body: new Uint8Array([1]),
+  });
+  expect(response.status).toBe(409);
+  time += 5000;
+  h.send("input", frame(sessionId, { action: "pause" }, 4));
+  const state = await maps(h, j);
+  expect(state.headStart.seconds).toBe(55);
+  expect(state.score.players[0].seconds).toBe(5);
 });

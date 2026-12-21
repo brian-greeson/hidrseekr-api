@@ -16,14 +16,34 @@
         45.527,
         -122.626
       ],
-      "permanentQuestions": true,
       "sideM": 1609.344,
+      "headStartMinutes": 0,
+      "tooFar": false,
+      "permanentQuestions": true,
       "status": "waiting",
       "phase": "chase",
       "zone": null,
       "hostReady": false,
       "seekerReady": false,
       "reason": "hostUnavailable",
+      "canEditDuration": true,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ],
+        "me": 1
+      },
       "questions": {
         "used": [],
         "cooldown": {},
@@ -38,15 +58,15 @@
       ],
       "source": "GPS",
       "issue": "noFix",
+      "blocked": false,
       "seeker": [
         368,
         420
       ],
-      "blocked": false,
       "settings": {
+        "sensitivity": 3.6576000000000004,
         "permanentQuestions": true,
         "permanentShrink": true,
-        "sensitivity": 3.6576000000000004,
         "requireNewGround": true,
         "showHiderRoute": false,
         "corridorWidth": 9.144,
@@ -61,24 +81,7 @@
       },
       "mode": "Auto",
       "speed": 4,
-      "tooClose": false,
-      "score": {
-        "round": 1,
-        "hider": 1,
-        "me": 1,
-        "players": [
-          {
-            "id": 1,
-            "name": "Player-1",
-            "seconds": 0
-          },
-          {
-            "id": 2,
-            "name": "Player-2",
-            "seconds": 0
-          }
-        ]
-      }
+      "tooClose": false
     }
   },
   "seeker": {
@@ -92,14 +95,34 @@
         45.527,
         -122.626
       ],
-      "permanentQuestions": true,
       "sideM": 1609.344,
+      "headStartMinutes": 0,
+      "tooFar": false,
+      "permanentQuestions": true,
       "status": "waiting",
       "phase": "chase",
       "zone": null,
       "hostReady": false,
       "seekerReady": false,
       "reason": "hostUnavailable",
+      "canEditDuration": false,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ],
+        "me": 2
+      },
       "questions": {
         "used": [],
         "cooldown": {},
@@ -113,24 +136,7 @@
         420
       ],
       "source": "GPS",
-      "issue": "noFix",
-      "score": {
-        "round": 1,
-        "hider": 1,
-        "me": 2,
-        "players": [
-          {
-            "id": 1,
-            "name": "Player-1",
-            "seconds": 0
-          },
-          {
-            "id": 2,
-            "name": "Player-2",
-            "seconds": 0
-          }
-        ]
-      }
+      "issue": "noFix"
     }
   },
   "hostGPS": {
@@ -178,14 +184,34 @@
         45.52,
         -122.62
       ],
-      "permanentQuestions": true,
       "sideM": 1609.344,
+      "headStartMinutes": 0,
+      "tooFar": false,
+      "permanentQuestions": true,
       "status": "waiting",
       "phase": "chase",
       "zone": null,
       "hostReady": true,
       "seekerReady": true,
       "reason": null,
+      "canEditDuration": true,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ],
+        "me": 1
+      },
       "questions": {
         "used": [],
         "cooldown": {},
@@ -200,15 +226,15 @@
       ],
       "source": "GPS",
       "issue": null,
+      "blocked": false,
       "seeker": [
         311.25677662123223,
         0
       ],
-      "blocked": false,
       "settings": {
+        "sensitivity": 3.6576000000000004,
         "permanentQuestions": true,
         "permanentShrink": true,
-        "sensitivity": 3.6576000000000004,
         "requireNewGround": true,
         "showHiderRoute": false,
         "corridorWidth": 9.144,
@@ -223,24 +249,7 @@
       },
       "mode": "Auto",
       "speed": 4,
-      "tooClose": false,
-      "score": {
-        "round": 1,
-        "hider": 1,
-        "me": 1,
-        "players": [
-          {
-            "id": 1,
-            "name": "Player-1",
-            "seconds": 0
-          },
-          {
-            "id": 2,
-            "name": "Player-2",
-            "seconds": 0
-          }
-        ]
-      }
+      "tooClose": false
     }
   },
   "seekerReady": {
@@ -254,14 +263,34 @@
         45.52,
         -122.62
       ],
-      "permanentQuestions": true,
       "sideM": 1609.344,
+      "headStartMinutes": 0,
+      "tooFar": false,
+      "permanentQuestions": true,
       "status": "waiting",
       "phase": "chase",
       "zone": null,
       "hostReady": true,
       "seekerReady": true,
       "reason": null,
+      "canEditDuration": false,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ],
+        "me": 2
+      },
       "questions": {
         "used": [],
         "cooldown": {},
@@ -275,24 +304,7 @@
         0
       ],
       "source": "GPS",
-      "issue": null,
-      "score": {
-        "round": 1,
-        "hider": 1,
-        "me": 2,
-        "players": [
-          {
-            "id": 1,
-            "name": "Player-1",
-            "seconds": 0
-          },
-          {
-            "id": 2,
-            "name": "Player-2",
-            "seconds": 0
-          }
-        ]
-      }
+      "issue": null
     }
   }
 }

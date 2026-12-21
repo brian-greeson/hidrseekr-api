@@ -25,11 +25,20 @@ After synchronization send exactly type `input`, sessionId, roundId, seq and pay
 | area | center [latitude, longitude] for a new round while waiting | Host |
 | tune | settings as in the host fixture, distances in meters and durations in seconds | Host |
 | phase | mode (Auto, Chase or Endgame) during play | Host |
+| headStart | minutes (nonnegative whole minutes, safe as integer milliseconds) | Original creator before first start |
 | start, pause, continue, reset | No extra fields | Host |
 
 Send each new foreground fix once, usually about once a second. Use only valid accuracy through 20 m. Age must be nonnegative and remain within three seconds including transit. Capture order is measured per phone. The server uses elapsed receipt time for expiry. The shared square extends 804.672 m in each direction. Initial GPS centering rounds the host fix to a 0.01° grid. Manually moving the square takes precedence.
 
 Only the server chooses readiness, phase, locked zone, movement credit and clear geometry. Missing fixes pause the clock. After recovery, the server checks current distance without sweeping a path across the gap. A host pause requires an explicit continue. Reset retains area, sources, pair and tuning and advances roundId once.
+
+## Head start
+
+Both roles receive headStartMinutes (default 5), canEditDuration, tooFar and, while preparing a timed start with a valid hider position, waitingCircle with center and radiusM. Start requires separation at most 15 m. Zero instead requires separation strictly greater than the trigger radius. The duration locks on first start and survives resets and role swaps.
+
+During play, optional headStart carries the fixed starting center in local meters, radiusM, seconds rounded up and violation. Its presence takes precedence over the underlying chase phase. Keep the map clear. Only the starting point is shared, never subsequent hider fixes. After five continuous active seconds beyond 15 m, violation freezes only the countdown. Scoring continues. Reentry clears the grace period and hold. Expiry wins a tie. Full pauses stop both clocks. Reconnect with the current snapshot.
+
+On removal of headStart during live play, release once, then use phase and zone as usual. Check proximity at release. Reject phase overrides, questions and Found during the wait. Found still requires Endgame.
 
 ## State and privacy
 
@@ -63,7 +72,7 @@ During active Endgame the seeker can PUT a JPEG to `/photos/{sessionId}/{roundId
 
 Only the hider can send `confirmFind` or `rejectFind` with the pending `findId`. Either decision revokes the photo and initiates deletion. Rejection keeps the current round, question and clock. Confirmation sets the game status to `complete` and stops play. Either player can then send `nextRound` with no other fields. The first accepted input advances the round, clears photos and questions, keeps the square and tuning, and swaps roles. Concurrent old-round inputs are ignored. The test-only reset preserves roles.
 
-Each state envelope includes the recipient’s current `role`. Adopt a changed role on the full map for the new round. Input sequences, credentials and GPS or Manual source stay with the phone. Auto becomes Manual for a new seeker. The new hider starts Chase after both phones pass readiness.
+Each state envelope includes the recipient’s current `role`. Adopt a changed role on the full map for the new round. Input sequences, credentials and GPS or Manual source stay with the phone. Auto becomes Manual for a new seeker. The new hider starts the next round with the locked duration after both phones pass readiness.
 
 ## Scoring
 

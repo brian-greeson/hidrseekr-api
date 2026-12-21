@@ -83,6 +83,8 @@ async function run() {
     return a.payload;
   }
   await map();
+  input(host, { action: "headStart", minutes: 0 });
+  await map();
   input(host, fixtures.hostGPS.payload);
   await map();
   input(seeker, fixtures.seekerGPS.payload);

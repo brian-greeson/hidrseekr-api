@@ -13,6 +13,7 @@ export class GameEvents {
       round: game.roundId,
       status: game.status,
       phase: game.engine.phase,
+      waiting: !!game.headStart,
       question: game.questions.open?.id,
       answers: game.questions.history.length,
       find: game.find?.status,
@@ -26,6 +27,7 @@ export class GameEvents {
     if (next.round !== old.round) return "A new round is ready.";
     if (next.status === "complete" && old.status !== "complete")
       return "Found confirmed. Round complete.";
+    if (old.waiting && !next.waiting) return next.phase === "endgame" ? "Seekers released! Endgame started." : "Seekers released!";
     if (next.phase !== old.phase)
       return next.phase === "endgame" ? "Endgame started." : "Chase started.";
     if (next.status !== old.status) {
