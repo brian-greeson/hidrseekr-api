@@ -49,3 +49,19 @@ Photos are private and identified by round and question. Reset and session end i
 Deploy the matching relay and iOS app together. The hosted relay must serve the Apple association file at `/.well-known/apple-app-site-association` and the invite fallback at `/join/{code}`. The app target uses Associated Domains for the hosted relay. Verify the signing profile includes the capability before distribution. The share sheet can send the game link through Messages. The six-digit code also works for simulator and custom relay testing.
 
 Find requests use the same private photo store as question answers. See [the relay protocol](docs/RELAY.md#invites-finds-and-role-changes) for decisions and role changes.
+
+### Game sounds on locked iPhones
+
+Enable Push Notifications for the com.hidrseekr.app App ID and regenerate signing profiles.
+Set APNS_TEAM_ID, APNS_KEY_ID and APNS_PRIVATE_KEY on the relay as secrets. Use the
+Apple APNs signing key's complete .p8 text with real newlines or escaped \n separators.
+Debug builds target Apple's sandbox and distribution builds target production.
+The relay keeps device tokens only on paired sockets. It sends a default sound with
+generic event text and no photo, location, answer or join code. Alerts expire immediately.
+Without these settings, phones use local notifications when they receive game updates.
+
+To check delivery, pair two signed phones, allow notifications and background location,
+and start GPS play. Lock the hider's phone, ask a question, then unlock and answer
+while the seeker's phone is locked. Check for a single sound per event and no repeats
+on unlock. Manual play pauses in the background. A disconnected game pauses until both
+phones reconnect.

@@ -1,3 +1,4 @@
+import { GameEvents, type Push } from "./alerts.js";
 import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
@@ -33,11 +34,33 @@ export class Session {
 
   deadline?: number;
 
+  private events = new GameEvents();
+
   publish(now: number, force = false) {
-    if (!this.paired || !this.host?.open || !this.seeker?.open) return;
-    delete this.deadline;
+    if (!this.paired) return;
     this.game.tick(now);
-    this.game.publish(now, this.id, (role, msg) => this[role]?.send(msg), force);
+    if (this.host?.open && this.seeker?.open) delete this.deadline;
+    else if (this.game.status !== "playing" && !force) return;
+    const body = this.events.change(this.game, force);
+    const roundId = this.game.roundId;
+    this.game.publish(
+      now,
+      this.id,
+      (role, msg) => {
+        const client = this[role];
+        if (!client) return;
+        if (msg.type !== "state" || !body || !this.push || !client.alerts?.background)
+          return client.send(msg);
+        client.send({ ...msg, pushed: true });
+        void this.push(client.alerts, body)
+          .catch(() => false)
+          .then((delivered) => {
+            if (!delivered && client.session === this && this.game.roundId === roundId)
+              client.send({ type: "sound", sessionId: this.id, roundId, reason: body });
+          });
+      },
+      force,
+    );
   }
 
   readonly game = new Game();
@@ -46,6 +69,7 @@ export class Session {
     public host: Client | undefined,
     readonly code: string,
     readonly expires: number,
+    private push?: Push,
   ) {}
 }
 
@@ -55,6 +79,7 @@ export class Sessions {
     private now = Date.now,
     private archive?: (game: Summary) => void,
     readonly store?: PhotoStore,
+    private push?: Push,
   ) {}
 
   photoSession(id: string) {
@@ -141,9 +166,9 @@ export class Sessions {
     if (s.pending?.client === c) return this.withdraw(s, "withdrawn");
     if (!s.paired) return this.end(s, "left");
     delete c.session;
+    s.game.interrupt(s.host === c ? "host" : "seeker");
     if (s.host === c) s.host = undefined;
     else delete s.seeker;
-    s.game.interrupt();
     s.deadline ??= now + 60000;
 
     (s.host ?? s.seeker)?.send({ type: "peerStatus", connected: false });
@@ -169,6 +194,19 @@ export class Sessions {
     if (!c.open) return;
     const s = c.session;
     switch (m.type) {
+      case "alerts":
+        if (!this.push || !s?.paired || (c !== s.host && c !== s.seeker))
+          return c.error("unauthorized");
+        if (
+          !fields(m, "token", "sandbox", "background") ||
+          typeof m.token !== "string" ||
+          !/^(?:[a-f0-9]{2}){16,128}$/.test(m.token) ||
+          typeof m.sandbox !== "boolean" ||
+          typeof m.background !== "boolean"
+        )
+          return c.error("invalidMessage");
+        c.alerts = { token: m.token, sandbox: m.sandbox, background: m.background };
+        return;
       case "ping":
         if (!fields(m, "nonce") || typeof m.nonce !== "string" || m.nonce.length > 64)
           return c.error("invalidMessage");
@@ -200,6 +238,7 @@ export class Sessions {
         c.session = target;
         c.send({
           type: "resumed",
+          ...(this.push && { supportsAlerts: true }),
           role,
           sessionId: target.id,
           roundId: target.game.roundId,
@@ -217,7 +256,7 @@ export class Sessions {
         do {
           code = randomInt(1000000).toString().padStart(6, "0");
         } while (this.codes.has(code));
-        const session = new Session(c, code, now + 120000);
+        const session = new Session(c, code, now + 120000, this.push);
         c.session = session;
         this.sessions.set(session.id, session);
         this.codes.set(code, session);
@@ -257,7 +296,13 @@ export class Sessions {
         s.started = now;
         this.total++;
         this.codes.delete(s.code);
-        const pair = { type: "paired", sessionId: s.id, roundId: 1, nextSeq: 1 };
+        const pair = {
+          ...(this.push && { supportsAlerts: true }),
+          type: "paired",
+          sessionId: s.id,
+          roundId: 1,
+          nextSeq: 1,
+        };
         c.send({ ...pair, role: "host" });
         s.seeker.send({ ...pair, role: "seeker", token: s.tokens.seeker });
         return s.publish(now, true);
@@ -269,13 +314,15 @@ export class Sessions {
       case "input": {
         if (!s?.paired) return c.error("unauthorized");
         if (m.sessionId !== s.id) return c.error("wrongSession");
-        if (!s.host?.open || !s.seeker?.open) return c.error("peerOffline");
+        if ((!s.host?.open || !s.seeker?.open) &&
+            !(record(m.payload) && (m.payload.action === "gps" || m.payload.action === "invalid")))
+          return c.error("peerOffline");
         const role = c === s.host ? "host" : "seeker";
         const round = s.game.roundId;
         const error = s.game.accept(role, m, now, c.transit);
         if (error) return c.error(error);
         if (round !== s.game.roundId) this.clearPhotos(s);
-        if (record(m.payload) && m.payload.action === "nextRound") {
+        if (s.host && s.seeker && record(m.payload) && m.payload.action === "nextRound") {
           [s.host, s.seeker] = [s.seeker, s.host];
           [s.tokens.host, s.tokens.seeker] = [s.tokens.seeker, s.tokens.host];
         }

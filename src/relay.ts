@@ -1,3 +1,4 @@
+import { applePush, type Device } from "./alerts.js";
 import { photoRouter, spaces } from "./photos.js";
 import { randomUUID } from "node:crypto";
 import { adminRouter } from "./admin.js";
@@ -12,6 +13,7 @@ import { record, type Message } from "./game.js";
 export class Client {
   readonly id = randomUUID();
   session?: Session;
+  alerts?: Device;
   transit = 0;
   get open() {
     return this.socket.readyState === WebSocket.OPEN;
@@ -52,10 +54,11 @@ export class Client {
 export function createRelayServer(
   now = () => performance.timeOrigin + performance.now(),
   store = spaces(),
+  push = applePush(),
 ) {
   const clients = new Map<string, Client>();
   const history = new History(process.env.DATABASE_URL);
-  const sessions = new Sessions(now, (game) => history.save(game), store);
+  const sessions = new Sessions(now, (game) => history.save(game), store, push);
   const server = createServer(
     createApp(adminRouter(sessions, clients, history, now), photoRouter(sessions, now)),
   );

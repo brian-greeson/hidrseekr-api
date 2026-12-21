@@ -118,7 +118,6 @@ async function run() {
     capturedMs: fixtures.hostGPS.payload.capturedMs + 20000,
   };
   input(host, fresh);
-  await map();
   input(seeker, fresh);
   await map();
   input(host, { action: "continue" });

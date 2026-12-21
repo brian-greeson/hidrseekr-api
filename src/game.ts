@@ -46,7 +46,17 @@ function tuning(s: unknown): s is Settings {
     number(s.endDelay, 0, 30)
   );
 }
+const freshMs = 3000;
+const outdatedMs = 15000;
+
 class Player {
+  holding = false;
+  outdated = false;
+  // Only a usable fix can start or extend the grace period.
+  missed(reason: string) {
+    if (this.ready && this.source === "GPS") this.holding = true;
+    else this.invalidate(reason);
+  }
   pending: Point | undefined;
   source = "GPS";
   issue: string | null = "noFix";
@@ -55,6 +65,7 @@ class Player {
   sampleAt = -Infinity;
   accuracy = 0;
   invalidate(reason: string) {
+    this.holding = this.outdated = false;
     this.pending = undefined;
     this.issue = reason;
     this.detector = new Detector();
@@ -119,19 +130,19 @@ export class Game {
     if (!this.players.seeker.ready) return "seekerUnavailable";
     return null;
   }
-  interrupt() {
-    if (this.status === "playing") this.status = "paused";
-    this.stopAt = Infinity;
-    for (const r of roles) this.players[r].invalidate("noFix");
+  interrupt(role: Role) {
+    // The other phone can keep reporting live positions during a reconnect.
+    if (this.players[role].source === "GPS") this.players[role].missed("noFix");
+    if (this.status === "playing") return;
+    for (const p of Object.values(this.players)) {
+      if (p.source !== "GPS") p.invalidate("noFix");
+    }
+    this.pauseIfNeeded();
   }
   private pauseIfNeeded() {
     if (this.ready || this.status !== "playing") return;
     this.status = "paused";
     this.stopAt = Infinity;
-    for (const role of roles) {
-      const p = this.players[role];
-      if (p.ready && p.source === "GPS") p.invalidate("noFix");
-    }
   }
   private play(now: number) {
     const g = this.engine;
@@ -150,7 +161,14 @@ export class Game {
     if (this.status === "complete") return;
     for (const r of roles) {
       const p = this.players[r];
-      if (p.ready && p.source === "GPS" && now - p.sampleAt > 3000) p.invalidate("stale");
+      if (!p.ready || p.source !== "GPS") continue;
+      const age = now - p.sampleAt;
+      if (age > freshMs) p.holding = true;
+      if (age > outdatedMs) {
+        if (this.status === "waiting") p.invalidate("stale");
+        else p.outdated = true;
+      }
+      if (r === "host" && p.holding) this.engine.stop();
     }
     this.pauseIfNeeded();
     if (this.status !== "playing") return;
@@ -209,9 +227,11 @@ export class Game {
     const p = this.players[role],
       g = this.engine;
     const continuous = this.status === "playing" && p.ready;
+    const jump = p.holding;
+    p.holding = p.outdated = false;
     p.issue = null;
     if (continuous) {
-      g.move(role === "host", point);
+      g.move(role === "host", point, jump);
       if (role === "host") {
         if (stop) g.stop();
         this.stopAt = p.source === "Manual" && !stop ? now + 350 : Infinity;
@@ -278,7 +298,8 @@ export class Game {
           !["stale", "outside", "noFix", "background", "inaccurate"].includes(p.reason)
         )
           return bad;
-        player.invalidate(p.reason);
+        if (p.reason === "outside" || p.reason === "background") player.invalidate(p.reason);
+        else player.missed(p.reason);
         return;
       case "source": {
         if (
@@ -327,8 +348,8 @@ export class Game {
         if (p.capturedMs <= player.captured) return "oldFix";
         player.captured = p.capturedMs;
         const age = p.ageMs + transit;
-        if (age > 3000 || p.accuracyM > 20) {
-          player.invalidate(age > 3000 ? "stale" : "inaccurate");
+        if (age > freshMs || p.accuracyM > 20) {
+          player.missed(age > freshMs ? "stale" : "inaccurate");
           return;
         }
         const coordinate = p.coordinate as Point;
@@ -343,6 +364,7 @@ export class Game {
           player.invalidate("outside");
           return;
         }
+        if (player.holding) player.detector = new Detector();
         const estimate = player.detector.accept(
           local,
           p.capturedMs / 1000,
@@ -393,8 +415,6 @@ export class Game {
         this.held = true;
         this.status = "paused";
         this.stopAt = Infinity;
-        for (const r of roles)
-          if (this.players[r].source === "GPS") this.players[r].invalidate("noFix");
         return;
       case "continue":
         if (!fields() || !this.held || !this.ready) return "notReady";
@@ -416,6 +436,10 @@ export class Game {
       status: this.status,
       phase: g.phase,
       zone: g.zone ? { center: g.zone, radiusM: g.limit } : null,
+      ...(this.players.host.outdated && { hostOutdated: true }),
+      ...(this.players.seeker.outdated && { seekerOutdated: true }),
+      ...(this.players.host.holding && { hostHolding: true }),
+      ...(this.players.seeker.holding && { seekerHolding: true }),
       hostReady: this.players.host.ready,
       seekerReady: this.players.seeker.ready,
       reason: this.reason,

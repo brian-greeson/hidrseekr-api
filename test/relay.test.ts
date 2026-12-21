@@ -191,6 +191,10 @@ async function maps(h: Phone, j: Phone) {
         "status",
         "phase",
         "zone",
+        "hostHolding",
+        "seekerHolding",
+        "hostOutdated",
+        "seekerOutdated",
         "hostReady",
         "seekerReady",
         "reason",
@@ -240,7 +244,7 @@ test("two games isolate roles, accept only input and reject stale data", async (
   other.h.send("input", frame(other.sessionId, { action: "pause" }, 3));
   expect((await maps(other.h, other.j)).status).toBe("paused");
 });
-test("both GPS streams expire independently of heartbeat, resume without a phantom crossing", async () => {
+test("hold missing GPS through delays and recover without a phantom crossing", async () => {
   const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
   const { h, j, sessionId } = await pair();
   h.send("input", frame(sessionId, f.hostGPS.payload));
@@ -255,21 +259,48 @@ test("both GPS streams expire independently of heartbeat, resume without a phant
   h.send("ping", { nonce: "a" });
   await h.read("pong");
   vi.advanceTimersByTime(50);
-  expect((await maps(h, j)).status).toBe("paused");
-  const gps = { ...f.hostGPS.payload, capturedMs: f.hostGPS.payload.capturedMs + 4000 };
+  expect(await maps(h, j)).toMatchObject({ status: "playing", hostHolding: true, seekerHolding: true });
+  time += 12000;
+  vi.advanceTimersByTime(50);
+  expect(await maps(h, j)).toMatchObject({ status: "playing", hostOutdated: true, seekerOutdated: true });
+  const gps = { ...f.hostGPS.payload, capturedMs: f.hostGPS.payload.capturedMs + 16000 };
   h.send("input", frame(sessionId, gps, 3));
-  await maps(h, j);
+  expect(await maps(h, j)).not.toHaveProperty("hostHolding");
   j.send("input", frame(sessionId, { ...gps, coordinate: [45.52, -122.624] }, 2));
   expect(await maps(h, j)).toMatchObject({ status: "playing", phase: "chase" });
   j.send(
     "input",
     frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 1000, accuracyM: 21 }, 3),
   );
-  expect((await maps(h, j)).status).toBe("paused");
-  h.send("input", frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 2000 }, 4));
-  await maps(h, j);
+  expect(await maps(h, j)).toMatchObject({ status: "playing", seekerHolding: true });
   j.send("input", frame(sessionId, { ...gps, capturedMs: gps.capturedMs + 2000 }, 4));
   expect(await maps(h, j)).toMatchObject({ phase: "endgame", zone: { center: [0, 0] } });
+});
+test("a disconnect preserves the other phone's GPS and round clock", async () => {
+  const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
+  const { h, j, sessionId, seekerToken } = await pair();
+  h.send("input", frame(sessionId, f.hostGPS.payload));
+  await maps(h, j);
+  j.send("input", frame(sessionId, f.seekerGPS.payload));
+  await maps(h, j);
+  h.send("input", frame(sessionId, { action: "start" }, 2));
+  await maps(h, j);
+  j.socket.terminate();
+  await h.read("peerStatus");
+  time += 5000;
+  h.send("input", frame(sessionId, { ...f.hostGPS.payload,
+    capturedMs: f.hostGPS.payload.capturedMs + 5000 }, 3));
+  const state = (await h.read("state")).payload;
+  expect(state).toMatchObject({ status: "playing", accepted: 3, hostReady: true, seekerHolding: true });
+  expect(state).not.toHaveProperty("hostHolding");
+  const r = await phone();
+  r.send("resume", { sessionId, token: seekerToken });
+  await r.read("resumed");
+  await h.read("peerStatus");
+  expect(await maps(h, r)).toMatchObject({ status: "playing", hostReady: true, seekerHolding: true });
+  r.send("input", frame(sessionId, { ...f.seekerGPS.payload,
+    capturedMs: f.seekerGPS.payload.capturedMs + 5000 }, 2));
+  expect(await maps(h, r)).not.toHaveProperty("seekerHolding");
 });
 test("contact and exterior maps are immediate, pause and reconnection require fresh sources", async () => {
   const { h, j, sessionId, seekerToken } = await synced();
@@ -303,6 +334,7 @@ test("first loss fixes deadline even if both drop and one returns", async () => 
   const r = await phone();
   r.send("resume", { sessionId, token: seekerToken });
   expect((await r.read("resumed")).peerConnected).toBe(false);
+  expect((await r.read("state")).payload.status).toBe("playing");
   time += 20000;
   vi.advanceTimersByTime(500);
   expect((await r.read("ended")).reason).toBe("timeout");
@@ -445,7 +477,7 @@ test("admin shows current game and player details, disconnects clients and ends 
   ).toBe(204);
   await lost;
   await h.read("peerStatus");
-  expect(await detail()).toMatchObject({ host: { valid: false }, seeker: { valid: false } });
+  expect(await detail()).toMatchObject({ host: { valid: true }, seeker: { valid: true } });
   expect((await admin({}, path + "/end", cookie)).status).toBe(204);
   await h.read("ended");
   expect((await admin(undefined, path, cookie)).status).toBe(404);
