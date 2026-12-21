@@ -16,6 +16,7 @@ import {
   insideOutline,
   type Point,
 } from "./geometry.js";
+import type { HideRules } from "./hide.js";
 import { Trail, type Terrain } from "./trail.js";
 
 export const defaults = {
@@ -41,11 +42,12 @@ export class Detector {
   private anchor: Point | undefined;
   private previous: Point | undefined;
   private quiet = 0;
-  accept(point: Point, time: number, accuracy: number, speed?: number) {
+  private previousHidePoint: Point | undefined;
+  accept(point: Point, time: number, accuracy: number, speed?: number, hide = false) {
     const last = this.history.at(-1);
     if (last && time <= last.time) return;
     if (last && time - last.time > 3) {
-      this.previous = this.anchor = undefined;
+      this.previous = this.anchor = this.previousHidePoint = undefined;
       this.quiet = 0;
     }
     this.history = this.history.filter((f) => time - f.time <= 2);
@@ -54,17 +56,44 @@ export class Detector {
       this.history.reduce<Point>((sum, f) => add(sum, f.point), [0, 0]),
       1 / this.history.length,
     );
-    const slow =
-      speed === undefined ? distance(estimate, this.previous ?? estimate) < 0.6 : speed < 0.35;
+    // In Hide a slow walk counts. Use the entire recent window when speed
+    // is unavailable, so frequent fixes don't turn a walk into tiny stops.
+    const first = this.history[0]!;
+    const slow = hide
+      ? speed === undefined
+        ? distance(point, first.point) < 0.6
+        : speed < 0.1
+      : speed === undefined ? distance(estimate, this.previous ?? estimate) < 0.6 : speed < 0.35;
     this.previous = estimate;
     this.quiet = slow ? this.quiet + 1 : 0;
     if (!this.anchor || (!slow && distance(estimate, this.anchor) > clamp(accuracy * 0.5, 1.5, 8)))
       this.anchor = estimate;
+    if (hide && slow && this.previousHidePoint) {
+      return { point: this.previousHidePoint, stopped: true };
+    }
+    if (hide) this.previousHidePoint = estimate;
     return { point: slow ? this.anchor : estimate, stopped: this.quiet >= 2 };
   }
 }
 
 export class Engine {
+  hide?: HideRules;
+  moveMs = 0;
+  freeMove = false;
+  get moving() { return this.traveling; }
+
+  private shrinkTo(radius: number) {
+    const before = this.radius;
+    this.radius = Math.max(this.settings.trigger, radius);
+    if (this.radius < before)
+      this.fixedOutline = narrow(this.fixedOutline, this.host, this.radius, this.limit, this.seed);
+  }
+
+  miss(count: number) {
+    if (count >= 4) this.enter();
+    else this.shrinkTo(this.radius * [1, 0.9487, 0.8944, 0.5][count]!);
+  }
+
   fixedOutline: Point[] = [];
   questionLimits: { center: Point; yes: boolean; radiusM?: number; direction?: string }[] = [];
   blocked = false;
@@ -154,6 +183,8 @@ export class Engine {
     if (this.zone) return;
     this.trail = new Trail();
     this.overdue = false;
+    this.moveMs = 0;
+    this.freeMove = false;
     this.zone = this.host;
     this.radius = this.limit = this.settings.trigger;
     this.restart();
@@ -220,6 +251,19 @@ export class Engine {
   private integrate(dt: number) {
     if (this.outside) return;
     const s = this.settings;
+    if (this.hide && !this.zone) {
+      if (!this.traveling || this.freeMove) return;
+      const paid = Math.min(this.moveMs, dt * 1000);
+      this.moveMs -= paid;
+      const elapsed = dt - paid / 1000;
+      if (elapsed <= 1e-10) return;
+      const final = this.hide.final * foot;
+      const slope = (this.hide.initial * foot - final) / (full - s.trigger);
+      const speed = final + slope * (this.radius - s.trigger);
+      this.shrinkTo(this.radius - (slope === 0 ? speed * elapsed :
+        -speed * Math.expm1(-slope * elapsed) / slope));
+      return;
+    }
     if (this.overdue && this.zone) {
       this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
       return;
@@ -310,6 +354,10 @@ export class Engine {
         this.traveling = true;
         this.idle = 0;
       }
+      return;
+    }
+    if (this.hide) {
+      if (distance(old, p) > 1e-8) this.traveling = true;
       return;
     }
     if (

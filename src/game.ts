@@ -97,6 +97,7 @@ export class Game {
   }
   private clockAt = 0;
   private lastQuestions = "";
+  private lastClock = "";
   private lastBlocked = false;
   private lastHostSeq = 0;
   private lastPreview: boolean | undefined;
@@ -113,12 +114,16 @@ export class Game {
       this.engine.check();
       q.sync(this.engine);
     }
-    const dt = Math.max(0, ms - this.clockAt);
-    // A single tick can span both normal movement and an overdue penalty.
-    if (q.elapsedMs < q.dueMs && q.elapsedMs + dt >= q.dueMs) {
-      this.engine.advance((this.clockAt + q.dueMs - q.elapsedMs) / 1000, speed);
+    // At the deadline finish the previous movement interval first. Contact can
+    // cancel an open question before expiry. Charge only the remaining interval.
+    const untilDue = q.dueMs - q.elapsedMs;
+    if (untilDue > 0 && ms - this.clockAt >= untilDue) {
+      this.clockAt += untilDue;
+      this.engine.advance(this.clockAt / 1000, speed);
+      q.elapsedMs = q.dueMs;
+      q.sync(this.engine);
     }
-    q.elapsedMs += dt;
+    q.elapsedMs += Math.max(0, ms - this.clockAt);
     this.clockAt = ms;
     q.sync(this.engine);
     this.engine.advance(ms / 1000, speed);
@@ -246,7 +251,9 @@ export class Game {
     this.status = "waiting";
     this.held = false;
     this.stopAt = Infinity;
-    this.engine = new Engine(randomInt(10000), this.engine.settings);
+    const previous = this.engine;
+    this.engine = new Engine(randomInt(10000), previous.settings);
+    if (previous.hide) this.engine.hide = previous.hide;
     for (const role of roles) {
       const old = this.players[role];
       const p = (this.players[role] = new Player());
@@ -318,7 +325,7 @@ export class Game {
           p.phase !== g.phase ||
           typeof p.card !== "string" ||
           !(p.card === "direction" ? fields("card", "phase", "axis") : fields("card", "phase")) ||
-          !this.questions.ask(p.card, p.axis)
+          !this.questions.ask(p.card, p.axis, g.zone ? 5 : g.hide?.minutes[p.card])
         )
           return bad;
         return;
@@ -412,6 +419,7 @@ export class Game {
           p.capturedMs / 1000,
           p.accuracyM,
           p.speedMps as number | undefined,
+          !!g.hide && !g.zone && !this.headStart && role === "host",
         );
         if (!estimate) return "oldFix";
         player.sampleAt = now - age;
@@ -429,6 +437,7 @@ export class Game {
         this.reset();
         return;
       case "tune":
+        if (g.hide) return bad;
         if (!fields("settings") || !record(p.settings)) return bad;
         const settings = { permanentQuestions: true, permanentShrink: true, ...p.settings };
         if (!tuning(settings)) return bad;
@@ -443,6 +452,7 @@ export class Game {
         this.speed = p.speed;
         return;
       case "phase":
+        if (g.hide) return bad;
         if (
           this.headStart ||
           this.find?.status === "pending" ||
@@ -493,6 +503,7 @@ export class Game {
     return {
       center: this.center,
       sideM: half * 2,
+      ...(g.hide && { hide: g.hide }),
       headStartMinutes: this.headStartMinutes,
       headStart: this.headStart?.state,
       waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.seeker.ready
@@ -537,6 +548,15 @@ export class Game {
     const common = this.common();
     const q = this.questions;
     const questions = q.state();
+    const hide = g.hide && !g.zone && !this.headStart &&
+      (this.status === "playing" || this.status === "paused");
+    const secondsLeft = Math.max(0, Math.ceil((g.moveMs - 1e-6) / 1000));
+    const clock = hide
+      ? { seconds: secondsLeft, moving: this.status === "playing" && g.moving && !g.freeMove }
+      : undefined;
+    const clockKey = JSON.stringify(clock ?? null);
+    const clockChanged = clockKey !== this.lastClock;
+    this.lastClock = clockKey;
     const board = this.board;
     const seconds = board.players.find((p) => p.id === board.hider)!.seconds;
     const scoreChanged = seconds !== this.lastScore;
@@ -572,6 +592,7 @@ export class Game {
     const publishMap =
       transition ||
       scoreChanged ||
+      clockChanged ||
       questionChanged ||
       (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers));
     // A crossing can change the answer between map frames. Notify the hider
@@ -597,7 +618,9 @@ export class Game {
       for (const role of roles) {
         if (
           role === "seeker" &&
-          (!publishMap || (!scoreChanged && !questionChanged && !points && !seekerChanged))
+          (!publishMap ||
+            (!scoreChanged && !questionChanged && !points && !seekerChanged &&
+              !(clockChanged && g.hide?.share)))
         )
           continue;
         const player = this.players[role];
@@ -608,6 +631,16 @@ export class Game {
           score: { ...board, me: this.scoring.player(role) },
           ...(this.find && { find: this.find }),
           questions,
+          ...(clock && role === "host" && { moveClock: clock }),
+          ...(clock && role === "seeker" && g.hide?.share && { moveClock: { seconds: secondsLeft } }),
+          ...(q.result && (!g.zone || q.misses === 4) && {
+            hideResult: {
+              id: q.result.id,
+              kind: q.result.kind,
+              misses: q.misses,
+              ...(role === "host" && { awardMs: q.result.awardMs }),
+            },
+          }),
           accepted: this.next[role] - 1,
           points,
           fixedOutline: g.zone && transition ? g.fixedOutline : undefined,

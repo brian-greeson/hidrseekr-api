@@ -41,7 +41,8 @@ export class GameEvents {
     }
     if (next.question && next.question !== old.question) return "New question.";
     if (old.question && !next.question)
-      return next.answers > old.answers ? "Question answered." : "Question declined.";
+      return game.questions.result?.id === old.question && game.questions.result.kind === "expired"
+        ? "Question expired." : next.answers > old.answers ? "Question answered." : "Question declined.";
   }
 }
 

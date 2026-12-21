@@ -8,6 +8,8 @@ type Prompt = { id: string; card: string; direction?: string; radiusM?: number }
 type Answer = Prompt & { permanent?: boolean; at: number; yes?: boolean; center?: Point };
 
 export class Questions {
+  misses = 0;
+  result?: { id: string; kind: "expired" | "skipped" | "answered"; awardMs?: number };
   elapsedMs = 0;
   open?: Prompt;
   private declined?: Prompt;
@@ -18,7 +20,7 @@ export class Questions {
   sent = 0;
   private endgame = false;
 
-  sync(g: Engine) {
+  sync(g: Engine): void {
     if (this.endgame !== !!g.zone) {
       this.endgame = !!g.zone;
       delete this.declined;
@@ -26,13 +28,20 @@ export class Questions {
       this.cooldown.clear();
       this.close();
     }
+    if (g.hide && !g.zone && this.open && this.elapsedMs >= this.dueMs) {
+      this.result = { id: this.open.id, kind: "expired" };
+      this.close();
+      g.miss(++this.misses);
+      if (g.zone) return this.sync(g);
+    }
+    g.freeMove = !!(g.hide && !g.zone && this.open);
     g.overdue = this.elapsedMs >= this.dueMs;
   }
   private close() {
     delete this.open;
     this.dueMs = Infinity;
   }
-  ask(card: string, axis?: unknown) {
+  ask(card: string, axis?: unknown, minutes = 5) {
     if (this.open || this.used.has(card) || (this.cooldown.get(card) ?? 0) > this.elapsedMs)
       return false;
     const q: Prompt = { id: randomUUID(), card };
@@ -45,7 +54,7 @@ export class Questions {
     else if (card === "random") q.direction = ["North", "East", "South", "West"][randomInt(4)]!;
     delete this.declined;
     this.open = q;
-    this.dueMs = this.elapsedMs + fiveMinutesMs;
+    this.dueMs = this.elapsedMs + minutes * 60_000;
     return true;
   }
   isPhoto(id: string) {
@@ -61,6 +70,10 @@ export class Questions {
   answer(g: Engine, id: string, action: "submit" | "cantAnswer" | "photo", now: number) {
     const q = this.open;
     if (!q || q.id !== id) return false;
+    if (g.hide && !g.zone && this.elapsedMs >= this.dueMs) {
+      this.sync(g);
+      return false;
+    }
     if (action === "cantAnswer") this.declined = q;
     else {
       if (this.isPhoto(id) !== (action === "photo")) return false;
@@ -75,6 +88,12 @@ export class Questions {
         this.used.add(q.card);
       }
       this.history.push(answer);
+    }
+    if (g.hide && !g.zone) {
+      this.misses = 0;
+      const awardMs = action === "cantAnswer" ? 0 : this.dueMs - this.elapsedMs;
+      this.result = { id, kind: action === "cantAnswer" ? "skipped" : "answered", awardMs };
+      g.moveMs += awardMs;
     }
     this.close();
     this.sync(g);

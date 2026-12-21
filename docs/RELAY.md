@@ -11,6 +11,29 @@ Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simu
 - Loss sends `peerStatus` with connected false. Active play continues during reconnects. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
 - Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
 
+## Hide round settings
+
+Omit `hide` on `create` for Chase. For Hide include the following object on creation. Both players receive it in `state.payload.hide`. The same settings apply after a role swap. The relay rejects `phase` and `tune` overrides in Hide.
+
+```json
+{
+  "type": "create",
+  "hide": {
+    "share": false,
+    "initial": 100,
+    "final": 15,
+    "minutes": {
+      "short": 5, "long": 5, "direction": 5, "street": 5,
+      "business": 5, "feet": 5, "selfie": 5, "random": 5
+    }
+  }
+}
+```
+
+Each speed is 2–200 ft/s. Each duration is 1–1,440 whole minutes. Keep the existing `chase` wire phase between release and Endgame. The hider receives `moveClock` with rounded-up `seconds` and a `moving` flag indicating movement that spends time or shrinks the area. The seeker receives only `seconds` when sharing is enabled and no clock otherwise. The clock starts empty, has no cap and disappears at Endgame.
+
+While a question is open, freeze movement costs. Award unused active milliseconds at successful submission. A skip and a success both clear consecutive misses. Expiry returns the card immediately. The first three consecutive expiries multiply the current radius by 0.9487, 0.8944 and 0.5 respectively, clamped to the trigger. The fourth starts Endgame. Retain all previous exclusions. The latest `hideResult` contains question `id`, `kind` (answered, skipped or expired) and `misses`. Only the hider may receive `awardMs`. Deduplicate by question ID on reconnect. Use normal overdue rules for Chase and Endgame.
+
 ## Player input
 
 After synchronization send exactly type `input`, sessionId, roundId, seq and payload. Use one increasing positive safe integer sequence per sender across rounds and reconnects. Gaps are allowed. Only accepted commands consume a sequence. Every payload has an action and only its listed fields. The socket determines the role.

@@ -1,3 +1,4 @@
+import { validHide } from "./hide.js";
 import { GameEvents, type Push } from "./alerts.js";
 import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
@@ -260,7 +261,9 @@ export class Sessions {
       }
       case "create": {
         const name = playerName(m, 1);
-        if (!name || !(fields(m) || fields(m, "name"))) return c.error("invalidMessage");
+        const keys = [...("name" in m ? ["name"] : []), ...("hide" in m ? ["hide"] : [])];
+        if (!name || !fields(m, ...keys) || ("hide" in m && !validHide(m.hide)))
+          return c.error("invalidMessage");
         if (s) return c.error("busy");
         if (this.sessions.size >= 128) return c.error("capacity");
         let code;
@@ -269,6 +272,7 @@ export class Sessions {
         } while (this.codes.has(code));
         const session = new Session(c, code, now + 120000, this.push);
         session.game.scoring.names[1] = name;
+        if (validHide(m.hide)) session.game.engine.hide = m.hide;
         c.session = session;
         this.sessions.set(session.id, session);
         this.codes.set(code, session);
