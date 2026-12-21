@@ -1,3 +1,4 @@
+import { alphaCutover } from "./db/alpha-cutover.js";
 import { Client } from "pg";
 import { migrateHistory } from "./db/migrations.js";
 
@@ -19,6 +20,7 @@ const client = new Client({
 });
 try {
   await client.connect();
+  await alphaCutover(client);
   await migrateHistory(client);
 } catch (error) {
   // Avoid printing connection strings or query parameters into deployment logs.
