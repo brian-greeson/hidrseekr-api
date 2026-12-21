@@ -187,7 +187,8 @@ function database(d, kind, page) {
   const players = kind === "players";
   const rows = d.rows.map((r) =>
     players
-      ? [esc(r.game_id), esc(r.role), r.messages]
+      ? [esc(r.game_id), esc(r.role), esc(r.player_name ?? "—"),
+          r.hiding_seconds == null ? "—" : Math.floor(r.hiding_seconds / 60) + ":" + String(r.hiding_seconds % 60).padStart(2, "0"), r.messages]
       : [esc(r.id), date(r.started), date(r.ended), r.rounds, esc(r.reason)],
   );
   const nav = `<a href="#database/games">Games (${d.counts.games})</a><a href="#database/players">Players (${d.counts.players})</a>`;
@@ -198,7 +199,7 @@ function database(d, kind, page) {
       (rows.length
         ? table(
             players
-              ? ["Game", "Role", "Messages"]
+              ? ["Game", "Initial role", "Name", "Hiding time", "Messages"]
               : ["Game", "Started", "Ended", "Rounds", "Reason"],
             rows,
           )

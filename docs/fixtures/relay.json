@@ -61,7 +61,24 @@
       },
       "mode": "Auto",
       "speed": 4,
-      "tooClose": false
+      "tooClose": false,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "me": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ]
+      }
     }
   },
   "seeker": {
@@ -96,7 +113,24 @@
         420
       ],
       "source": "GPS",
-      "issue": "noFix"
+      "issue": "noFix",
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "me": 2,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ]
+      }
     }
   },
   "hostGPS": {
@@ -189,7 +223,24 @@
       },
       "mode": "Auto",
       "speed": 4,
-      "tooClose": false
+      "tooClose": false,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "me": 1,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ]
+      }
     }
   },
   "seekerReady": {
@@ -224,7 +275,24 @@
         0
       ],
       "source": "GPS",
-      "issue": null
+      "issue": null,
+      "score": {
+        "round": 1,
+        "hider": 1,
+        "me": 2,
+        "players": [
+          {
+            "id": 1,
+            "name": "Player-1",
+            "seconds": 0
+          },
+          {
+            "id": 2,
+            "name": "Player-2",
+            "seconds": 0
+          }
+        ]
+      }
     }
   }
 }

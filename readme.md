@@ -32,9 +32,9 @@ Overview counts pairings since startup. Games includes waiting hosts. Open a gam
 
 ### Database setup
 
-Use a fresh database or empty the dedicated game tables explicitly during alpha cutover. The Database tab creates the two empty history tables on request. Startup never drops tables or migrates data.
+For existing Phase 1 tables without scoring columns, apply scripts/scoring.sql once before enabling the scoring relay. This preserves earlier rows. The Database tab creates the two empty history tables on request. Startup never drops tables or migrates data.
 
-Completed sessions record timing, round count, end reason and anonymous per-role message counts in `phase1_games` and `phase1_players`. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
+Completed sessions record timing, round count, end reason and player names, total hiding seconds and per-player message counts by initial role in `phase1_games` and `phase1_players`. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
 
 ## Two-phone questions
 

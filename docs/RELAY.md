@@ -8,7 +8,7 @@ Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simu
 - Seeker sends `join` with code. A single requestId links the seeker's `pending` and host's `joinRequested`. Host sends `decide` with requestId and boolean approve. Seeker may send `withdraw`. Denial, withdrawal or 30-second expiry sends `joinClosed` with reason. The code can still be used until it expires.
 - Approval consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone keeps its own token in memory.
 - Either phone may send `ping` with a nonce of up to 64 characters. Only the sender gets `pong`. Protocol pings check connection health and estimate transit. Neither heartbeat refreshes location.
-- Loss sends `peerStatus` with connected false and freezes play. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
+- Loss sends `peerStatus` with connected false. Active play continues during reconnects. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
 - Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
 
 ## Player input
@@ -64,3 +64,13 @@ During active Endgame the seeker can PUT a JPEG to `/photos/{sessionId}/{roundId
 Only the hider can send `confirmFind` or `rejectFind` with the pending `findId`. Either decision revokes the photo and initiates deletion. Rejection keeps the current round, question and clock. Confirmation sets the game status to `complete` and stops play. Either player can then send `nextRound` with no other fields. The first accepted input advances the round, clears photos and questions, keeps the square and tuning, and swaps roles. Concurrent old-round inputs are ignored. The test-only reset preserves roles.
 
 Each state envelope includes the recipient’s current `role`. Adopt a changed role on the full map for the new round. Input sequences, credentials and GPS or Manual source stay with the phone. Auto becomes Manual for a new seeker. The new hider starts Chase after both phones pass readiness.
+
+## Scoring
+
+Send an optional `name` with `create` or `join` (up to 128 UTF-16 code units). Blank or missing names become Player-1 and Player-2. Player 1 created the game and keeps End Game permission even while seeking.
+
+Each map payload includes `score` with `me`, `hider`, `round`, and `players`. Each player has a stable numeric `id`, a display `name`, and cumulative `seconds`. Names need not be unique. Sort by descending whole seconds and share ranks on equal totals. Scores update once per second during play even when the map is stationary. The scoring round advances only on Next Round. Area changes and test resets discard the unfinished attempt without advancing the scoring round.
+
+Count active time from round start, including any head start. The server freezes the displayed score when it receives the authenticated Found request. Processing and confirmation time do not count on acceptance. Failed uploads and rejected photos restore uninterrupted active time. Developer pauses never count. Keep fractions across rounds before displaying whole seconds.
+
+Either player may request the next round. Between rounds only player 1 can send the input action `endGame` with no extra fields. Both receive `ended` with reason `finished` and their own final `score`. All players at the highest whole-second total win. Leave and timeout close the session without declaring winners. Configured PostgreSQL history stores the name and score under each player's initial role.

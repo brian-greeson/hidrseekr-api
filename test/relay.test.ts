@@ -183,6 +183,7 @@ async function maps(h: Phone, j: Phone) {
   expect(
     Object.keys(b.payload).every((k) =>
       [
+        "score",
         "accepted",
         "questions",
         "find",
@@ -734,4 +735,99 @@ test("a late find upload cannot attach to the next round", async () => {
   }
   expect((await upload).status).toBe(409);
   expect(images.size).toBe(0);
+});
+
+test("names and game ownership survive swaps, active time includes rejected reviews", async () => {
+  const h = await phone(),
+    j = await phone();
+  h.send("create", { name: " Riley " });
+  const { code, sessionId, token } = await h.read("created");
+  j.send("join", { code, name: "   " });
+  const { requestId } = await j.read("pending");
+  await h.read("joinRequested");
+  h.send("decide", { requestId, approve: true });
+  await h.read("paired");
+  const guest = await j.read("paired");
+  const start = (await maps(h, j)).score;
+  expect(start.players).toEqual([
+    { id: 1, name: "Riley", seconds: 0 },
+    { id: 2, name: "Player-2", seconds: 0 },
+  ]);
+  let round = 1;
+  const seq = new Map([
+    [h, 1],
+    [j, 1],
+  ]);
+  function send(p: Phone, action: string, extra = {}) {
+    const n = seq.get(p)!;
+    p.send("input", frame(sessionId, { action, ...extra }, n, round));
+    seq.set(p, n + 1);
+  }
+  const jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } })
+    .jpeg()
+    .toBuffer();
+  const find = (key: string) =>
+    fetch(
+      url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/" + round + "/find"),
+      {
+        method: "PUT",
+        headers: { Authorization: "Bearer " + key, "Content-Type": "image/jpeg" },
+        body: new Uint8Array(jpeg),
+      },
+    );
+  for (const p of [h, j]) {
+    send(p, "source", manual);
+    await maps(h, j);
+  }
+  time += 5000;
+  send(h, "start");
+  await maps(h, j);
+  send(h, "endGame");
+  await h.error("invalidPayload");
+  time += 2800;
+  send(h, "pause");
+  expect((await maps(h, j)).score.players[0].seconds).toBe(2);
+  time += 5000;
+  send(h, "continue");
+  await maps(h, j);
+  send(h, "phase", { mode: "Endgame" });
+  await maps(h, j);
+  expect((await find(guest.token)).status).toBe(201);
+  const first = await maps(h, j);
+  time += 3400;
+  send(h, "rejectFind", { findId: first.find.id });
+  expect((await maps(h, j)).score.players[0].seconds).toBe(6);
+  const wait = Promise.withResolvers<void>();
+  holdUpload = wait.promise;
+  const uploading = find(guest.token);
+  while (!images.size) await new Promise((r) => setTimeout(r, 5));
+  time += 3000;
+  wait.resolve();
+  expect((await uploading).status).toBe(201);
+  const second = await maps(h, j);
+  time += 10000;
+  send(h, "confirmFind", { findId: second.find.id });
+  expect((await maps(h, j)).score.players[0].seconds).toBe(6);
+  send(j, "endGame");
+  await j.error("unauthorized");
+  send(j, "nextRound");
+  round++;
+  expect((await maps(j, h)).score).toMatchObject({ me: 2, hider: 2, round: 2 });
+  send(j, "start");
+  await maps(j, h);
+  time += 6900;
+  send(j, "phase", { mode: "Endgame" });
+  await maps(j, h);
+  expect((await find(token)).status).toBe(201);
+  const third = await maps(j, h);
+  send(j, "confirmFind", { findId: third.find.id });
+  await maps(j, h);
+  send(j, "endGame");
+  await j.error("unauthorized");
+  send(h, "endGame");
+  const result = await h.read("ended");
+  expect(result.reason).toBe("finished");
+  expect(result.score.me).toBe(1);
+  expect(result.score.players.map((p: { seconds: number }) => p.seconds)).toEqual([6, 6]);
+  expect((await j.read("ended")).score).toEqual({ ...result.score, me: 2 });
 });

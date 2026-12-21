@@ -1,3 +1,4 @@
+import { Scoring } from "./scoring.js";
 import { Questions } from "./questions.js";
 import { randomInt } from "node:crypto";
 import { Detector, Engine, defaults, type Settings } from "./engine.js";
@@ -78,6 +79,9 @@ class Player {
 }
 export class Game {
   roundId = 1;
+  readonly scoring = new Scoring();
+  private lastScore = -1;
+  get board() { return this.scoring.board(this.questions.elapsedMs); }
   questions = new Questions();
   find?: { id: string; status: "pending" | "confirmed" | "rejected" };
   get canFind() {
@@ -198,6 +202,7 @@ export class Game {
     if (error) return error;
     this.next[role] = m.seq + 1;
     if (m.payload.action === "nextRound") {
+      this.scoring.round++;
       // Sequence numbers and movement sources belong to phones, not roles.
       this.next = { host: this.next.seeker, seeker: this.next.host };
       this.players = { host: this.players.seeker, seeker: this.players.host };
@@ -210,6 +215,7 @@ export class Game {
     return;
   }
   private reset() {
+    this.scoring.release();
     delete this.find;
     this.questions = new Questions();
     this.roundId++;
@@ -251,6 +257,8 @@ export class Game {
     const fields = (...keys: string[]) => exact(p, "action", ...keys);
     const bad = "invalidPayload";
     if (this.status === "complete") {
+      if (p.action === "endGame" && fields())
+        return this.scoring.player(role) === 1 ? undefined : "unauthorized";
       return p.action === "nextRound" && fields() ? undefined : "wrongRound";
     }
     switch (p.action) {
@@ -264,11 +272,13 @@ export class Game {
         )
           return bad;
         if (p.action === "confirmFind") {
+          this.scoring.confirm(this.questions.elapsedMs);
           this.find.status = "confirmed";
           this.status = "complete";
           this.questions = new Questions();
           g.overdue = false;
         } else {
+          this.scoring.release();
           this.find.status = "rejected";
         }
         return;
@@ -482,6 +492,10 @@ export class Game {
     const common = this.common();
     const q = this.questions;
     const questions = q.state();
+    const board = this.board;
+    const seconds = board.players.find((p) => p.id === board.hider)!.seconds;
+    const scoreChanged = seconds !== this.lastScore;
+    this.lastScore = seconds;
     const questionKey = JSON.stringify(questions);
     const questionChanged = questionKey !== this.lastQuestions;
     this.lastQuestions = questionKey;
@@ -512,6 +526,7 @@ export class Game {
     const preview = q.preview(g);
     const publishMap =
       transition ||
+      scoreChanged ||
       questionChanged ||
       (now - this.lastFrame >= 250 && (key !== this.geometry || markers !== this.markers));
     // A crossing can change the answer between map frames. Notify the hider
@@ -535,12 +550,16 @@ export class Game {
       }
       const seq = ++this.sequence;
       for (const role of roles) {
-        if (role === "seeker" && (!publishMap || (!questionChanged && !points && !seekerChanged)))
+        if (
+          role === "seeker" &&
+          (!publishMap || (!scoreChanged && !questionChanged && !points && !seekerChanged))
+        )
           continue;
         const player = this.players[role];
         // Never spread engine state into a player message.
         const payload = {
           ...common,
+          score: { ...board, me: this.scoring.player(role) },
           ...(this.find && { find: this.find }),
           questions,
           accepted: this.next[role] - 1,

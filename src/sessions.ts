@@ -3,6 +3,7 @@ import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
 
+import { playerName } from "./scoring.js";
 import { Game, exact, record, type Message } from "./game.js";
 function fields(m: Message, ...keys: string[]) {
   return exact(m, "type", ...keys);
@@ -17,6 +18,7 @@ export type Summary = {
   ended: number;
   rounds: number;
   reason: string;
+  players: Game["board"]["players"];
   hostMessages: number;
   seekerMessages: number;
 };
@@ -144,7 +146,8 @@ export class Sessions {
         id: s.id,
         started: s.started,
         ended: this.now(),
-        rounds: s.game.roundId,
+        rounds: s.game.scoring.round,
+        players: s.game.board.players,
         reason: byAdmin ? "admin" : reason,
         hostMessages: s.hostMessages,
         seekerMessages: s.seekerMessages,
@@ -155,7 +158,12 @@ export class Sessions {
     for (const c of [s.host, s.pending?.client, s.seeker]) {
       if (!c) continue;
       delete c.session;
-      c.send({ type: "ended", reason });
+      const me = s.game.scoring.player(c === s.host ? "host" : "seeker");
+      c.send({
+        type: "ended",
+        reason,
+        ...(reason === "finished" && { score: { ...s.game.board, me } }),
+      });
       c.socket.close(1000);
     }
   }
@@ -249,7 +257,8 @@ export class Sessions {
         return target.publish(now, true);
       }
       case "create": {
-        if (!fields(m)) return c.error("invalidMessage");
+        const name = playerName(m, 1);
+        if (!name || !(fields(m) || fields(m, "name"))) return c.error("invalidMessage");
         if (s) return c.error("busy");
         if (this.sessions.size >= 128) return c.error("capacity");
         let code;
@@ -257,6 +266,7 @@ export class Sessions {
           code = randomInt(1000000).toString().padStart(6, "0");
         } while (this.codes.has(code));
         const session = new Session(c, code, now + 120000, this.push);
+        session.game.scoring.names[1] = name;
         c.session = session;
         this.sessions.set(session.id, session);
         this.codes.set(code, session);
@@ -268,12 +278,19 @@ export class Sessions {
         if (attempts.length >= 10 || (!attempts.length && this.attempts.size >= 1024))
           return c.error("rateLimited");
         this.attempts.set(c.ip, [...attempts, now]);
-        if (!fields(m, "code") || typeof m.code !== "string" || !/^\d{6}$/.test(m.code))
+        const name = playerName(m, 2);
+        if (
+          !name ||
+          !(fields(m, "code") || fields(m, "code", "name")) ||
+          typeof m.code !== "string" ||
+          !/^\d{6}$/.test(m.code)
+        )
           return c.error("invalidMessage");
         const target = this.codes.get(m.code);
         if (!target || !target.host?.open) return c.error("invalidCode");
         if (target.pending) return c.error("busy");
         const requestId = randomUUID();
+        target.game.scoring.names[2] = name;
         target.pending = { client: c, requestId, expires: Math.min(target.expires, now + 30000) };
         c.session = target;
         c.send({ type: "pending", requestId });
@@ -319,8 +336,12 @@ export class Sessions {
           return c.error("peerOffline");
         const role = c === s.host ? "host" : "seeker";
         const round = s.game.roundId;
+        const player = s.game.scoring.player(role);
         const error = s.game.accept(role, m, now, c.transit);
         if (error) return c.error(error);
+        if (player === 1) s.hostMessages++;
+        else s.seekerMessages++;
+        if (record(m.payload) && m.payload.action === "endGame") return this.end(s, "finished");
         if (round !== s.game.roundId) this.clearPhotos(s);
         if (s.host && s.seeker && record(m.payload) && m.payload.action === "nextRound") {
           [s.host, s.seeker] = [s.seeker, s.host];
@@ -332,8 +353,6 @@ export class Sessions {
           if (key && this.store) void discard(this.store, key);
           s.photos.delete(find.id);
         }
-        if (role === "host") s.hostMessages++;
-        else s.seekerMessages++;
         return s.publish(now);
       }
       default:

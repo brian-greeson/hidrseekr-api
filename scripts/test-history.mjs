@@ -72,6 +72,7 @@ try {
     ended: 2000,
     reason: "admin",
     rounds: 2,
+    players: [{ id: 2, name: "Avery", seconds: 91 }, { id: 1, name: "O’Neil", seconds: 75 }],
     hostMessages: 11,
     seekerMessages: 2,
   });
@@ -79,6 +80,11 @@ try {
     await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual((await db()).counts, { games: 1, players: 2 });
   assert.equal((await (await call("database?table=players")).json()).rows[0].messages, 11);
+  const result = (await (await call("database?table=players")).json()).rows;
+  assert.deepEqual(result.map(p => [p.player_name, p.hiding_seconds]), [["O’Neil",75],["Avery",91]]);
+  await client.query("ALTER TABLE phase1_players DROP COLUMN player_name, DROP COLUMN hiding_seconds");
+  await client.query((await import("node:fs")).readFileSync(new URL("./scoring.sql", import.meta.url), "utf8"));
+  assert.equal((await db()).counts.players, 2);
   console.log("Passed isolated setup, duplicate setup rejection and history checks");
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));

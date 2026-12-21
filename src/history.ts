@@ -5,7 +5,7 @@ import type { Summary } from "./sessions.js";
 
 const current = {
   phase1_games: "id started ended rounds reason",
-  phase1_players: "game_id role messages",
+  phase1_players: "game_id role messages player_name hiding_seconds",
 };
 
 async function detect(db: NodePgDatabase) {
@@ -79,7 +79,7 @@ export class History {
         rounds integer NOT NULL, reason text NOT NULL)`);
       await tx.execute(sql`CREATE TABLE public.phase1_players (
         game_id uuid REFERENCES public.phase1_games(id), role text NOT NULL,
-        messages integer NOT NULL, PRIMARY KEY(game_id,role))`);
+        messages integer NOT NULL, player_name text, hiding_seconds integer, PRIMARY KEY(game_id,role))`);
       return true;
     });
   }
@@ -93,11 +93,14 @@ export class History {
     }
     void this.db
       .transaction(async (tx) => {
-        if ((await detect(tx)) !== "ready") return;
+        if ((await detect(tx)) !== "ready") throw Error("History schema needs setup");
+        const owner = game.players.find(p => p.id === 1)!;
+        const guest = game.players.find(p => p.id === 2)!;
         await tx.execute(sql`INSERT INTO public.phase1_games (id,started,ended,rounds,reason)
         VALUES (${game.id},${new Date(game.started).toISOString()},${new Date(game.ended).toISOString()},${game.rounds},${game.reason})`);
-        await tx.execute(sql`INSERT INTO public.phase1_players (game_id,role,messages)
-        VALUES (${game.id},'host',${game.hostMessages}),(${game.id},'seeker',${game.seekerMessages})`);
+        await tx.execute(sql`INSERT INTO public.phase1_players (game_id,role,messages,player_name,hiding_seconds)
+        VALUES (${game.id},'host',${game.hostMessages},${owner.name},${owner.seconds}),
+               (${game.id},'seeker',${game.seekerMessages},${guest.name},${guest.seconds})`);
       })
       .catch(() => {
         this.failures++;

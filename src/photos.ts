@@ -69,6 +69,7 @@ export function photoRouter(sessions: Sessions, now: () => number) {
   const router = express.Router();
   const path = "/photos/:session/:round/:id";
   const store = sessions.store;
+  const finding = new WeakSet<object>();
   const uploading = new Set<string>();
   router.all(path, (req, res, next) => {
     res.set("Cache-Control", "private, no-store");
@@ -84,6 +85,18 @@ export function photoRouter(sessions: Sessions, now: () => number) {
     )
       return res.sendStatus(403);
     if (!store) return res.sendStatus(503);
+    if (req.method === "PUT" && req.params.id === "find") {
+      const game = s.game;
+      game.tick(now());
+      if (!game.canFind || finding.has(game.questions)) return res.sendStatus(409);
+      const round = game.questions;
+      finding.add(round);
+      game.scoring.freeze(round.elapsedMs);
+      res.once("close", () => {
+        finding.delete(round);
+        if (round === game.questions && game.find?.status !== "pending") game.scoring.release();
+      });
+    }
     next();
   });
   router.get(path, async (req, res) => {
@@ -129,6 +142,7 @@ export function photoRouter(sessions: Sessions, now: () => number) {
       const time = now();
       s.game.tick(time);
       if (
+        (isFind && res.destroyed) ||
         sessions.photoSession(session) !== s ||
         s.game.status !== "playing" ||
         String(s.game.roundId) !== round ||
