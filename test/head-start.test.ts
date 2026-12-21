@@ -153,3 +153,39 @@ test('zero skips the timer and delayed release spends only the remainder in Chas
     timed.send('seeker', { action: 'ask', card: 'street', phase: 'chase' }, 301000),
   ).toBeUndefined();
 });
+
+test('waiting circle follows only the seeker GPS fix and freezes at start', () => {
+  const game = new Game();
+  const send = (role: 'host' | 'seeker', payload: Message, now: number) =>
+    expect(game.accept(role, {
+      type: 'input', sessionId: 'test', roundId: 1, seq: game.next[role], payload,
+    }, now)).toBeUndefined();
+  const fix = (role: 'host' | 'seeker', longitude: number, now: number) =>
+    send(role, {
+      action: 'gps', coordinate: [0, longitude], capturedMs: now, ageMs: 0, accuracyM: 3, speedMps: 1,
+    }, now);
+  function seekerState(now: number) {
+    let payload: Message = {};
+    game.publish(now, 'test', (role, m) => {
+      if (role === 'seeker') payload = m.payload as Message;
+    }, true);
+    return payload;
+  }
+
+  fix('host', 0, 0);
+  expect(seekerState(0).waitingCircle).toBeUndefined();
+  fix('seeker', 0.00005, 0);
+  const initial = { center: game.engine.seeker, radiusM: 15 };
+  expect(seekerState(0).waitingCircle).toEqual(initial);
+  fix('host', -0.00004, 1000);
+  expect(seekerState(1000).waitingCircle).toEqual(initial);
+  fix('seeker', 0.00011, 1000);
+  const center = [...game.engine.seeker];
+  expect(center).not.toEqual(initial.center);
+  expect(center).not.toEqual(game.engine.host);
+  expect(seekerState(1000).waitingCircle).toEqual({ center, radiusM: 15 });
+  send('host', { action: 'start' }, 1000);
+  fix('host', -0.0002, 2000);
+  fix('seeker', 0.00025, 2000);
+  expect(seekerState(2000).headStart).toMatchObject({ center });
+});

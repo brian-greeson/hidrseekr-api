@@ -34,9 +34,9 @@ Only the server chooses readiness, phase, locked zone, movement credit and clear
 
 ## Head start
 
-Both roles receive headStartMinutes (default 5), canEditDuration, tooFar and, while preparing a timed start with a valid hider position, waitingCircle with center and radiusM. Start requires separation at most 15 m. Zero instead requires separation strictly greater than the trigger radius. The duration locks on first start and survives resets and role swaps.
+Both roles receive headStartMinutes (default 5), canEditDuration, tooFar and, while preparing a timed start with a valid seeker position, waitingCircle with the seeker’s current center and radiusM. Start requires separation at most 15 m. Zero instead requires separation strictly greater than the trigger radius. The duration locks on first start and survives resets and role swaps.
 
-During play, optional headStart carries the fixed starting center in local meters, radiusM, seconds rounded up and violation. Its presence takes precedence over the underlying chase phase. Keep the map clear. Only the starting point is shared, never subsequent hider fixes. After five continuous active seconds beyond 15 m, violation freezes only the countdown. Scoring continues. Reentry clears the grace period and hold. Expiry wins a tie. Full pauses stop both clocks. Reconnect with the current snapshot.
+During play, optional headStart carries the fixed starting center in local meters, radiusM, seconds rounded up and violation. Its presence takes precedence over the underlying chase phase. Keep the map clear. Freeze the seeker’s accepted position at start. Neither circle includes a hider fix. After five continuous active seconds beyond 15 m, violation freezes only the countdown. Scoring continues. Reentry clears the grace period and hold. Expiry wins a tie. Full pauses stop both clocks. Reconnect with the current snapshot.
 
 On removal of headStart during live play, release once, then use phase and zone as usual. Check proximity at release. Reject phase overrides, questions and Found during the wait. Found still requires Endgame.
 

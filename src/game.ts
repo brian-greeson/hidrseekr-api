@@ -465,7 +465,7 @@ export class Game {
         if (this.close) return "tooClose";
         if (this.tooFar) return "tooFar";
         this.durationLocked = true;
-        if (this.headStartMinutes) this.headStart = new HeadStart([...g.host], this.headStartMinutes * 60000);
+        if (this.headStartMinutes) this.headStart = new HeadStart([...g.seeker], this.headStartMinutes * 60000);
         this.chooseCenter = false;
         this.scoring.start(now);
         this.play(now);
@@ -495,8 +495,8 @@ export class Game {
       sideM: half * 2,
       headStartMinutes: this.headStartMinutes,
       headStart: this.headStart?.state,
-      waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.host.ready
-        ? { center: g.host, radiusM: waitingRadius } : undefined,
+      waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.seeker.ready
+        ? { center: g.seeker, radiusM: waitingRadius } : undefined,
       tooFar: this.tooFar,
       permanentQuestions: g.settings.permanentQuestions,
       status: this.status,
