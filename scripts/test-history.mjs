@@ -72,7 +72,10 @@ try {
     ended: 2000,
     reason: "admin",
     rounds: 2,
-    players: [{ id: 2, name: "Avery", seconds: 91 }, { id: 1, name: "O’Neil", seconds: 75 }],
+    players: [
+      { id: 2, name: "Avery", seconds: 91 },
+      { id: 1, name: "O’Neil", seconds: 75 },
+    ],
     hostMessages: 11,
     seekerMessages: 2,
   });
@@ -81,11 +84,48 @@ try {
   assert.deepEqual((await db()).counts, { games: 1, players: 2 });
   assert.equal((await (await call("database?table=players")).json()).rows[0].messages, 11);
   const result = (await (await call("database?table=players")).json()).rows;
-  assert.deepEqual(result.map(p => [p.player_name, p.hiding_seconds]), [["O’Neil",75],["Avery",91]]);
-  await client.query("ALTER TABLE phase1_players DROP COLUMN player_name, DROP COLUMN hiding_seconds");
-  await client.query((await import("node:fs")).readFileSync(new URL("./scoring.sql", import.meta.url), "utf8"));
+  assert.deepEqual(
+    result.map((p) => [p.player_name, p.hiding_seconds]),
+    [
+      ["O’Neil", 75],
+      ["Avery", 91],
+    ],
+  );
+  const migrate = () =>
+    execFileSync(process.execPath, ["dist/src/migrate.js"], {
+      env: { ...process.env, DATABASE_URL: url },
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  assert.match(migrate(), /Applied 0 migrations/);
+  await client.query("DROP TABLE public.__hidrseekr_migrations");
+  assert.match(migrate(), /Applied 2 migrations/);
+  assert.equal(
+    (await client.query("SELECT max(hiding_seconds) AS t FROM phase1_players")).rows[0].t,
+    91,
+  );
+  await client.query("DROP TABLE public.__hidrseekr_migrations");
+  await client.query(
+    "ALTER TABLE phase1_players DROP COLUMN player_name, DROP COLUMN hiding_seconds",
+  );
+  await client.query("ALTER TABLE phase1_players RENAME COLUMN messages TO unknown");
+  assert.throws(migrate, /Unrecognized HidrSeekr history schema/);
+  assert.equal((await client.query("SELECT * FROM public.__hidrseekr_migrations")).rowCount, 0);
+  await client.query("ALTER TABLE phase1_players RENAME COLUMN unknown TO messages");
+  assert.match(migrate(), /Applied 2 migrations/);
+  assert.match(migrate(), /Applied 0 migrations/);
   assert.equal((await db()).counts.players, 2);
-  console.log("Passed isolated setup, duplicate setup rejection and history checks");
+  const saved = await client.query(
+    "SELECT * FROM phase1_players WHERE player_name IS NULL AND hiding_seconds IS NULL",
+  );
+  assert.equal(saved.rowCount, 2);
+  assert.deepEqual(
+    saved.rows.map((p) => p.messages).sort((a, b) => a - b),
+    [2, 11],
+  );
+  console.log(
+    "Passed fresh setup, scored and legacy adoption, unknown-schema rejection and replay checks",
+  );
 } finally {
   if (server) await new Promise((resolve) => server.close(resolve));
   await history?.close();

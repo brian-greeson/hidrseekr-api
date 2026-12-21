@@ -30,9 +30,15 @@ Start from the repository root with `npm run dev` or `npm run build` then `npm s
 
 Overview counts pairings since startup. Games includes waiting hosts. Open a game for its live overlay, both accepted positions, accuracy, source, sample age, separation, trigger radius and pause state. Disconnecting a paired client allows it to resume within 60 seconds. Ending a game removes both roles.
 
-### Database setup
+### Database migrations
 
-For existing Phase 1 tables without scoring columns, apply scripts/scoring.sql once before enabling the scoring relay. This preserves earlier rows. The Database tab creates the two empty history tables on request. Startup never drops tables or migrates data.
+Edit [the Drizzle schema](src/db/schema.ts), run `npm run db:generate -- --name=short_description`, and review the generated SQL. Commit the SQL, journal and snapshots together. Never edit an applied migration. Run `npm run db:check` and `npm run test:history` before pushing.
+
+For local setup, set `DATABASE_URL` in the environment or the ignored local `.env`, then run `npm run build` and `npm run db:migrate`. Admin setup uses the same migrations on an empty database. Server startup never runs DDL.
+
+DigitalOcean runs the [migrate job](config/migrate-job.json) before deploying the web service. This file is the component definition, not a full app spec. Keep the job on the same branch as the API, with the same managed PostgreSQL URL and CA bindings. A failure stops the rollout. Inspect the job log and resolve the cause before retrying. The job needs table creation and ownership rights. Use additive changes compatible with the currently running API, and remove old columns only in a later release.
+
+The runner serializes upgrades with a PostgreSQL advisory lock and checks the journal against `public.__hidrseekr_migrations`. The baseline adopts recognized Phase 1 tables. The scoring migration preserves existing rows and leaves unknown historical scores null. No manual scoring SQL is needed.
 
 Completed sessions record timing, round count, end reason and player names, total hiding seconds and per-player message counts by initial role in `phase1_games` and `phase1_players`. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
 

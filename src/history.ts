@@ -1,11 +1,13 @@
 import { Pool } from "pg";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { sql } from "drizzle-orm";
+import { games, players } from "./db/schema.js";
+import { migrateHistory } from "./db/migrations.js";
+import { getTableColumns, sql } from "drizzle-orm";
 import type { Summary } from "./sessions.js";
 
 const current = {
-  phase1_games: "id started ended rounds reason",
-  phase1_players: "game_id role messages player_name hiding_seconds",
+  phase1_games: Object.values(getTableColumns(games)).map((c) => c.name),
+  phase1_players: Object.values(getTableColumns(players)).map((c) => c.name),
 };
 
 async function detect(db: NodePgDatabase) {
@@ -15,14 +17,10 @@ async function detect(db: NodePgDatabase) {
     WHERE c.relnamespace='public'::regnamespace AND c.relkind='r'
     AND a.attnum>0 AND NOT a.attisdropped GROUP BY c.relname`);
   const names = new Map(rows.map((r) => [r.name, r.columns]));
-  const matches = (schema: Record<string, string>) =>
+  const matches = (schema: Record<string, string[]>) =>
     Object.entries(schema).every(([k, v]) => {
       const cols = names.get(k);
-      return (
-        cols &&
-        cols.length === v.split(" ").length &&
-        v.split(" ").every((col) => cols.includes(col))
-      );
+      return cols && v.every((col) => cols.includes(col));
     });
   if (matches(current)) return "ready";
   if (!Object.keys(current).some((k) => names.has(k))) return "empty";
@@ -70,18 +68,13 @@ export class History {
   }
 
   async setup() {
-    if (!this.db) return false;
-    return this.db.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(17353214)`);
-      if ((await detect(tx)) !== "empty") return false;
-      await tx.execute(sql`CREATE TABLE public.phase1_games (
-        id uuid PRIMARY KEY, started timestamptz NOT NULL, ended timestamptz NOT NULL,
-        rounds integer NOT NULL, reason text NOT NULL)`);
-      await tx.execute(sql`CREATE TABLE public.phase1_players (
-        game_id uuid REFERENCES public.phase1_games(id), role text NOT NULL,
-        messages integer NOT NULL, player_name text, hiding_seconds integer, PRIMARY KEY(game_id,role))`);
-      return true;
-    });
+    if (!this.pool) return false;
+    const client = await this.pool.connect();
+    try {
+      return await migrateHistory(client, true);
+    } finally {
+      client.release(true);
+    }
   }
 
   save(game: Summary) {
@@ -94,13 +87,22 @@ export class History {
     void this.db
       .transaction(async (tx) => {
         if ((await detect(tx)) !== "ready") throw Error("History schema needs setup");
-        const owner = game.players.find(p => p.id === 1)!;
-        const guest = game.players.find(p => p.id === 2)!;
-        await tx.execute(sql`INSERT INTO public.phase1_games (id,started,ended,rounds,reason)
-        VALUES (${game.id},${new Date(game.started).toISOString()},${new Date(game.ended).toISOString()},${game.rounds},${game.reason})`);
-        await tx.execute(sql`INSERT INTO public.phase1_players (game_id,role,messages,player_name,hiding_seconds)
-        VALUES (${game.id},'host',${game.hostMessages},${owner.name},${owner.seconds}),
-               (${game.id},'seeker',${game.seekerMessages},${guest.name},${guest.seconds})`);
+        await tx.insert(games).values({
+          id: game.id,
+          started: new Date(game.started),
+          ended: new Date(game.ended),
+          rounds: game.rounds,
+          reason: game.reason,
+        });
+        await tx.insert(players).values(
+          game.players.map((player) => ({
+            gameId: game.id,
+            role: player.id === 1 ? "host" : "seeker",
+            messages: player.id === 1 ? game.hostMessages : game.seekerMessages,
+            playerName: player.name,
+            hidingSeconds: player.seconds,
+          })),
+        );
       })
       .catch(() => {
         this.failures++;
