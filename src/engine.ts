@@ -18,26 +18,14 @@ import {
   type Point,
 } from "./geometry.js";
 import type { HideRules } from "./hide.js";
-import { Trail, type Terrain } from "./trail.js";
 
 export const defaults = {
-  sensitivity: 12 * foot,
-  permanentQuestions: true,
-  permanentShrink: true,
-  requireNewGround: true,
-  showHiderRoute: false,
-  corridorWidth: 100 * foot,
-  delay: 0.5,
-  initialClosing: 20 * foot,
-  finalClosing: 15 * foot,
-  recession: 12,
   endClosing: 200 * foot,
   trigger: 250 * foot,
   endDelay: 0.5,
   endExpansion: 40 * foot,
 };
 export type Settings = typeof defaults;
-export type Mode = "Auto" | "Chase" | "Endgame";
 export class Detector {
   private history: { point: Point; time: number }[] = [];
   private anchor: Point | undefined;
@@ -78,11 +66,7 @@ export class Detector {
 }
 
 export class Engine {
-  hide?: HideRules;
   islands?: Islands;
-  get activeIslands() {
-    return this.zone && !this.settings.permanentShrink ? undefined : this.islands;
-  }
   private islandTarget() {
     if (this.radius >= full) return 0;
     return coveredCells(this.fixedOutline.length ? this.fixedOutline :
@@ -96,8 +80,7 @@ export class Engine {
     const before = this.radius;
     this.radius = Math.max(this.settings.trigger, radius);
     if (this.radius >= before) return;
-    if (this.hide || this.settings.permanentShrink)
-      this.fixedOutline = narrow(this.fixedOutline, this.host, this.radius, this.limit, this.seed);
+    this.fixedOutline = narrow(this.fixedOutline, this.host, this.radius, this.limit, this.seed);
     if (this.islands) {
       this.islands.advance(activeSeconds ?? 0, this.islandTarget(), this.host,
         p => this.questionClear(p, p), activeSeconds === undefined);
@@ -126,7 +109,7 @@ export class Engine {
   blocked = false;
   permits(p: Point) {
     if (this.islands) {
-      if (this.activeIslands && !this.islands.permits(this.host, p)) return false;
+      if (!this.islands.permits(this.host, p)) return false;
     } else if (!insideOutline(this.fixedOutline, p)) return false;
     return this.questionClear(p, this.host);
   }
@@ -147,25 +130,21 @@ export class Engine {
   seeker: Point = [368, 420];
   radius = full;
   zone: Point | undefined;
-  mode: Mode = "Auto";
-  trail = new Trail();
   gps = false;
   private anchor = this.host;
   private direction: Point = [0.8, 0.6];
   private traveling = false;
-  private terrain: Terrain = "fresh";
-  private furthest = 0;
   private remainder = 0;
   private pending = 0;
-  private idle: number;
+  private idle = 0;
   private last = 0;
   limit: number;
   constructor(
     readonly seed: number,
-    public settings = { ...defaults },
+    readonly hide: HideRules,
+    readonly settings: Settings = defaults,
   ) {
     this.limit = settings.trigger;
-    this.idle = settings.delay;
   }
   get phase() {
     return this.zone ? "endgame" : "chase";
@@ -181,42 +160,11 @@ export class Engine {
   get separation() {
     return distance(this.host, this.seeker);
   }
-  tune(s: Settings, playing: boolean) {
-    const old = this.settings;
-    this.settings = s;
-    if (!s.permanentQuestions) this.questionLimits = [];
-    if (old.permanentQuestions !== s.permanentQuestions || old.permanentShrink !== s.permanentShrink)
-      this.blocked = false;
-    if (!s.permanentShrink) this.fixedOutline = [];
-    if (!this.zone && s.permanentShrink && !old.permanentShrink && this.radius < full)
-      this.fixedOutline = narrow([], this.host, this.radius, s.trigger, this.seed);
-    if (!this.zone) {
-      if (old.requireNewGround !== s.requireNewGround || old.corridorWidth !== s.corridorWidth)
-        this.restart();
-      this.radius = Math.max(this.radius, s.trigger);
-      this.limit = s.trigger;
-      if (this.islands && !s.permanentShrink && old.trigger !== s.trigger)
-        this.islands.restore(this.islandTarget());
-    }
-    if (playing) this.check();
-  }
-  select(mode: Mode) {
-    this.mode = mode;
-    if (mode === "Endgame" || (mode === "Auto" && this.separation <= this.settings.trigger))
-      this.enter();
-    else if (this.zone) {
-      this.zone = undefined;
-      this.limit = this.settings.trigger;
-      this.radius = Math.max(this.limit, this.radius);
-      this.restart();
-    }
-  }
   check() {
-    if (this.mode === "Auto" && this.separation <= this.settings.trigger) this.enter();
+    if (this.separation <= this.settings.trigger) this.enter();
   }
   private enter() {
     if (this.zone) return;
-    this.trail = new Trail();
     this.overdue = false;
     this.moveMs = 0;
     this.freeMove = false;
@@ -228,25 +176,14 @@ export class Engine {
     this.last = time;
     this.restart();
     this.remainder = 0;
-    if (this.radius === full) this.idle = this.settings.delay;
   }
-  restart(keepOverlap = false) {
-    this.terrain = "fresh";
-    if (!keepOverlap) this.trail.overlap = 0;
+  private restart() {
     this.anchor = this.host;
-    this.pending = this.furthest = this.idle = 0;
+    this.pending = this.idle = 0;
     this.traveling = false;
   }
   stop() {
-    if (!this.traveling) return;
-    if (this.terrain !== "fresh") {
-      const elapsed = this.idle;
-      this.restart(true);
-      this.idle = elapsed;
-    } else if (!this.zone && this.furthest < this.settings.sensitivity) {
-      this.traveling = false;
-      this.idle = 0;
-    } else this.restart();
+    if (this.traveling) this.restart();
   }
   // Reflect automatic movement at the square edges without touching Chase state.
   freeTravel(seconds: number, mph: number) {
@@ -286,7 +223,7 @@ export class Engine {
   private integrate(dt: number) {
     if (this.outside) return;
     const s = this.settings;
-    if (this.hide && !this.zone) {
+    if (!this.zone) {
       if (!this.traveling || this.freeMove) return;
       const paid = Math.min(this.moveMs, dt * 1000);
       this.moveMs -= paid;
@@ -295,26 +232,17 @@ export class Engine {
       this.closeArea(elapsed, this.hide.initial * foot, this.hide.final * foot);
       return;
     }
-    if (this.overdue && this.zone) {
+    if (this.overdue) {
       this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
-      return;
-    }
-    if (!this.overdue && this.traveling && this.terrain !== "retracing") {
-      if (this.zone) {
-        if (this.gps) this.pending += dt;
-        else this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
-      }
-      return;
-    }
-    this.idle += dt;
-    if (this.zone) {
+    } else if (this.traveling) {
+      if (this.gps) this.pending += dt;
+      else this.radius = Math.max(minimum, this.radius - s.endClosing * dt);
+    } else {
+      this.idle += dt;
       this.radius = Math.min(
         this.limit,
         this.radius + s.endExpansion * clamp(this.idle - s.endDelay, 0, dt),
       );
-    } else {
-      const elapsed = this.overdue ? dt : clamp(this.idle - s.delay, 0, dt);
-      this.closeArea(elapsed, s.initialClosing, s.finalClosing);
     }
   }
   move(host: boolean, p: Point, jump = false) {
@@ -331,7 +259,7 @@ export class Engine {
       delta = sub(other, old),
       d = length(step);
     // Lock the fixed zone at first contact even when the hider crosses in one update.
-    if (host && !jump && !this.zone && this.mode === "Auto" && d > 0) {
+    if (host && !jump && !this.zone && d > 0) {
       const dir = mul(step, 1 / d);
       const contact = dot(delta, dir) - Math.sqrt(this.limit ** 2 - cross(delta, dir) ** 2);
       if (contact >= 0 && contact <= d) {
@@ -342,11 +270,7 @@ export class Engine {
     if (host) this.moveHost(old, p, jump);
     else this.seeker = p;
     const fraction = jump ? 1 : clamp(dot(delta, step) / Math.max(1e-12, dot(step, step)));
-    if (
-      this.mode === "Auto" &&
-      distance(add(old, mul(step, fraction)), other) <= this.settings.trigger
-    )
-      this.enter();
+    if (distance(add(old, mul(step, fraction)), other) <= this.settings.trigger) this.enter();
   }
   private moveHost(old: Point, p: Point, jump: boolean) {
     const wasOutside = this.outside;
@@ -361,46 +285,17 @@ export class Engine {
       this.restart();
       return;
     }
-    const s = this.settings,
-      d = distance(p, this.anchor);
     if (this.zone) {
       if (this.gps) {
-        this.radius = Math.max(minimum, this.radius - this.pending * s.endClosing);
+        this.radius = Math.max(minimum, this.radius - this.pending * this.settings.endClosing);
         this.pending = 0;
       }
-      if (d > 15 * foot) {
+      if (distance(p, this.anchor) > 15 * foot) {
         this.traveling = true;
         this.idle = 0;
       }
       return;
     }
-    if (this.hide) {
-      if (distance(old, p) > 1e-8) this.traveling = true;
-      return;
-    }
-    if (
-      distance(old, p) <= 1e-8 ||
-      (!this.traveling && d <= Math.min(1, s.sensitivity) && this.furthest === 0)
-    )
-      return;
-    const start = !this.traveling && !this.furthest ? this.anchor : old;
-    const passage = this.trail.travel(start, p, s.corridorWidth, s.requireNewGround);
-    const wasOnRoute = this.terrain !== "fresh";
-    this.terrain = passage.terrain;
-    const progress = wasOnRoute
-      ? passage.fresh
-      : Math.min(passage.fresh, Math.max(0, d - this.furthest));
-    if (!this.overdue && !s.permanentShrink && progress > 0) {
-      this.radius = Math.min(full, this.radius + progress * s.recession);
-      this.islands?.restore(this.islandTarget());
-    }
-    if (this.terrain !== "fresh" || wasOnRoute || progress > 0) {
-      this.traveling = true;
-      if (this.terrain !== "retracing") this.idle = 0;
-      if (wasOnRoute || this.terrain !== "fresh" || d > Math.max(30, s.sensitivity * 4)) {
-        this.anchor = p;
-        this.furthest = 0;
-      } else this.furthest = d;
-    }
+    if (distance(old, p) > 1e-8) this.traveling = true;
   }
 }

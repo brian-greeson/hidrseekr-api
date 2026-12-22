@@ -1,9 +1,10 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { expect, test } from "vitest";
 import { Game } from "../src/game.js";
 import { foot, minimum } from "../src/geometry.js";
 
 function round() {
-  const game = new Game();
+  const game = new Game(gameRules);
   const send = (role: "host" | "seeker", payload: object, now = 0) =>
     game.accept(
       role,
@@ -43,7 +44,7 @@ test("distance uses inclusive thresholds and fresh Endgame deck", () => {
     ["Chase", 1320],
     ["Endgame", 50],
   ] as const) {
-    g.select(phase);
+    if (phase === "Endgame") g.move(false, g.host);
     q.sync(g);
     for (const card of ["short", "long"]) {
       expect(q.ask(card)).toBe(true);
@@ -61,9 +62,8 @@ test("distance uses inclusive thresholds and fresh Endgame deck", () => {
   expect(q.history).toHaveLength(4);
 });
 
-test("pause freezes deadline, overdue blocks movement credit, contact cancels and starts clear", () => {
+test("pause freezes deadline, expiry counts a miss, contact cancels and starts clear", () => {
   const { game, send, q, g } = round();
-  g.settings.permanentShrink = false;
   q.ask("short");
   const old = q.open!.id;
   send("host", { action: "pause" }, 1000);
@@ -72,7 +72,8 @@ test("pause freezes deadline, overdue blocks movement credit, contact cancels an
   game.tick(359000);
   expect(g.overdue).toBe(false);
   game.tick(360000);
-  expect(g.overdue).toBe(true);
+  expect(q.misses).toBe(1);
+  expect(q.open).toBeUndefined();
   const before = g.radius;
   send("host", { action: "manual", point: [0, 0], ended: false }, 360050);
   expect(g.radius).toBeLessThanOrEqual(before);
@@ -125,27 +126,10 @@ test("five-minute deadline and photo cooldown expire exactly across short ticks 
   game.tick(360_000);
   expect(q.state().remaining).toBe(0);
   expect(q.state().cooldown).toEqual({});
-  expect(g.overdue).toBe(true);
-  q.answer(g, q.open!.id, "cantAnswer", 360_000);
+  expect(q.misses).toBe(1);
+  expect(q.open).toBeUndefined();
   expect(g.overdue).toBe(false);
   expect(q.ask("street")).toBe(true);
-});
-
-test("only time beyond the deadline shrinks a moving hider's clear area", () => {
-  const { game, send, q, g } = round();
-  send("host", { action: "phase", mode: "Chase" });
-  send("host", { action: "source", source: "Auto" });
-  q.ask("long");
-  g.settings.permanentShrink = false;
-  game.tick(299_900);
-  const before = g.radius;
-  game.tick(300_100);
-  expect(before - g.radius).toBeCloseTo(g.settings.initialClosing * 0.1, 1);
-  const reduced = g.radius;
-  q.answer(g, q.open!.id, "submit", 300_100);
-  expect(g.radius).toBe(reduced);
-  game.tick(300_300);
-  expect(g.radius).toBeGreaterThan(reduced);
 });
 
 test("a distance preview flips immediately without delaying the next public map frame", () => {
@@ -169,7 +153,6 @@ test("a distance preview flips immediately without delaying the next public map 
 
 test("answer exclusions stay fixed through movement, Endgame and resync", () => {
   const { game, send, q, g } = round();
-  expect(g.settings.permanentQuestions).toBe(true);
   g.seeker = [0, 0];
   g.host = [200, -100];
   for (const card of ["short", "direction"]) {
@@ -189,7 +172,7 @@ test("answer exclusions stay fixed through movement, Endgame and resync", () => 
   }
   game.tick(1000);
   const outline = g.points;
-  g.select("Endgame");
+  g.move(false, g.host);
   g.move(true, [200, 10]);
   expect(g.blocked).toBe(true);
   const frames: string[] = [];
@@ -205,26 +188,20 @@ test("answer exclusions stay fixed through movement, Endgame and resync", () => 
     true,
   );
   expect(frames).toHaveLength(2);
-  expect(
-    send("host", { action: "tune", settings: { ...g.settings, permanentQuestions: false } }, 1000),
-  ).toBeUndefined();
-  g.move(true, [200, 10]);
-  expect(g.blocked).toBe(false);
+  expect(send("host", { action: "tune", settings: { permanentQuestions: false } }, 1000))
+    .toBe("invalidPayload");
+  expect(g.blocked).toBe(true);
   expect(g.fixedOutline).toEqual(outline);
 });
 
-test("negative distance excludes the disk, including crossings, unless disabled", () => {
-  for (const enabled of [true, false]) {
-    const { g, q } = round();
-    g.settings.permanentQuestions = enabled;
-    g.select("Chase");
-    g.seeker = [0, 0];
-    g.host = [-500, 0];
-    q.ask("short");
-    q.answer(g, q.open!.id, "submit", 0);
-    expect(q.history[0]?.yes).toBe(false);
-    g.move(true, [500, 0]);
-    expect(g.blocked).toBe(enabled);
-    expect(g.host[0]).toBe(enabled ? -500 : 500);
-  }
+test("negative distance excludes the disk, including crossings", () => {
+  const { g, q } = round();
+  g.seeker = [0, 0];
+  g.host = [-500, 0];
+  q.ask("short");
+  q.answer(g, q.open!.id, "submit", 0);
+  expect(q.history[0]?.yes).toBe(false);
+  g.move(true, [500, 0]);
+  expect(g.blocked).toBe(true);
+  expect(g.host[0]).toBe(-500);
 });

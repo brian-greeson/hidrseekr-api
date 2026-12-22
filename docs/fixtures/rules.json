@@ -1,0 +1,15 @@
+{
+  "initial": 100,
+  "final": 15,
+  "share": false,
+  "minutes": {
+    "short": 5,
+    "long": 5,
+    "direction": 5,
+    "street": 5,
+    "business": 5,
+    "feet": 5,
+    "selfie": 5,
+    "random": 5
+  }
+}

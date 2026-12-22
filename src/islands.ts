@@ -35,7 +35,7 @@ export function coveredCells(outline: Point[]) {
   return clamp(Math.round(cells - Math.abs(twice) / (2 * step * step)), 0, cells);
 }
 
-type Source = { id: number; x: number; y: number; phase: number; rate: number };
+type Source = { x: number; y: number; phase: number; rate: number };
 type Front = { i: number; source: Source; cost: number };
 
 // A weighted flood from the actual exposed edges. Cost orders cells within
@@ -45,11 +45,6 @@ export class Islands {
   private queued = new Uint8Array(cells);
   private heap: Front[] = [];
   private paused: Front[] = [];
-  // Store only the cell and source index per step, not a heap node per
-  // covered cell. One round can cover almost the entire grid.
-  private order = new Uint32Array(cells);
-  private owners = new Uint32Array(cells);
-  private sources: Source[] = [];
   private size = 0;
   private cost = 0;
   private next = 0;
@@ -160,13 +155,11 @@ export class Islands {
     const i = this.findCenter(clear, quadrant);
     if (i === undefined) return false;
     const source = {
-      id: this.sources.length,
       x: i % n,
       y: Math.floor(i / n),
       phase: this.random() * 2 * Math.PI,
       rate: 1 + ((2 * this.random() - 1) * this.rules.variation) / 100,
     };
-    this.sources.push(source);
     this.push({ i, source, cost: this.cost });
     return true;
   }
@@ -199,8 +192,7 @@ export class Islands {
       this.cost = f.cost;
       this.bits[f.i >> 3] = this.bits[f.i >> 3]! | (1 << (f.i & 7));
       this.queued[f.i] = 0;
-      this.order[this.size++] = f.i;
-      this.owners[f.i] = f.source.id;
+      this.size++;
       this.spread(f);
       amount--;
     }
@@ -209,7 +201,6 @@ export class Islands {
     // A Hide miss removes ground immediately without advancing the timed
     // spawn schedule. The first miss can also be the first shrink of a round.
     if (seconds <= 0 && !penalty) return;
-    this.prepare();
     if (this.hider[0] !== hider[0] || this.hider[1] !== hider[1]) {
       this.hider = hider;
       for (const f of this.paused) this.push({ ...f, cost: this.cost + 1 / f.source.rate });
@@ -232,33 +223,5 @@ export class Islands {
     this.grow(amount - spent);
     this.budget = target;
     this.elapsed = end;
-  }
-  restore(target: number) {
-    this.budget = target;
-    if (this.count <= target) return;
-    // Undo the newest coverage first. Rebuild the frontier lazily on the
-    // next shrink so continuous motion does not repeatedly scan the map.
-    while (this.count > target) {
-      const i = this.order[--this.size]!;
-      this.bits[i >> 3] = this.bits[i >> 3]! & ~(1 << (i & 7));
-    }
-    this.rebuild = true;
-  }
-  private rebuild = false;
-  private prepare() {
-    if (!this.rebuild) return;
-    this.rebuild = false;
-    this.heap = [];
-    this.paused = [];
-    this.queued.fill(0);
-    this.cost = 0;
-    for (let j = 0; j < this.size; j++) {
-      const i = this.order[j]!;
-      this.spread({ i, source: this.sources[this.owners[i]!]!, cost: 0 });
-    }
-    if (!this.count) {
-      this.sources = [];
-      this.next = this.elapsed = 0;
-    }
   }
 }

@@ -1,10 +1,11 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { expect, test } from 'vitest';
 import { Game, type Message } from '../src/game.js';
 import { GameEvents } from '../src/alerts.js';
 import { full } from '../src/geometry.js';
 
 function setup() {
-  const game = new Game();
+  const game = new Game(gameRules);
   const send = (role: 'host' | 'seeker', payload: Message, now = 0) =>
     game.accept(
       role,
@@ -66,9 +67,8 @@ test('independent excursions, exact grace, hold scoring, full pause and return',
   expect(game.questions.elapsedMs).toBe(307000);
   expect(game.engine.zone).toBeUndefined();
   expect(game.engine.radius).toBe(full);
-  expect(game.engine.trail.segments).toHaveLength(0);
   game.tick(318000);
-  expect(game.engine.radius).toBeLessThan(full);
+  expect(game.engine.radius).toBe(full);
 });
 
 test.each([295000, 297000])(
@@ -105,7 +105,6 @@ test('resync sends the fixed start, never the moving hider, and Auto builds no t
   game.tick(90000);
   expect(game.engine.separation).toBeGreaterThan(100);
   expect(game.engine.radius).toBe(full);
-  expect(game.engine.trail.segments).toHaveLength(0);
   const states: Message[] = [];
   game.publish(
     90000,
@@ -155,7 +154,7 @@ test('zero skips the timer and delayed release spends only the remainder in Chas
 });
 
 test('waiting circle follows only the seeker GPS fix and freezes at start', () => {
-  const game = new Game();
+  const game = new Game(gameRules);
   const send = (role: 'host' | 'seeker', payload: Message, now: number) =>
     expect(game.accept(role, {
       type: 'input', sessionId: 'test', roundId: 1, seq: game.next[role], payload,

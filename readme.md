@@ -46,7 +46,7 @@ At game end the server saves the game, per-player messages and totals, and each 
 
 ## Two-phone questions
 
-Run matching API and iOS builds. Start Chase and tap Questions on the seeker map. Both calculated cards and the question timer work without a database or object storage.
+Run matching API and iOS builds. Start a round and tap Questions during Chase on the seeker map. Both calculated cards and the question timer work without a database or object storage.
 
 For photo delivery set `S3_URL`, `S3_BUCKET`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` in the API environment. Use the private sfo3 Space in `.env.example` with permission to put, get and delete question photos. Set `NODE_ENV=production` on the hosted instance. Never include these credentials in the app. Missing storage configuration returns HTTP 503 for photo transfers.
 

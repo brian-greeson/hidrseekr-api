@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { Game } from "../src/game.js";
 import { expect, test } from "vitest";
 import { Scoring } from "../src/scoring.js";
@@ -25,7 +26,7 @@ test("a rejected or failed Found submission releases the entire active interval"
 });
 
 test("the original host can finish after one turn and test resets do not swap players", () => {
-  const game = new Game();
+  const game = new Game(gameRules);
   const input = (action: string, seq: number) =>
     game.accept(
       "host",
@@ -66,7 +67,7 @@ test("history preserves receipt time, fractional carry and an interrupted round"
 });
 
 test("history excludes pauses and unstarted turns", () => {
-  const game = new Game();
+  const game = new Game(gameRules);
   const input = (action: string, now: number, extra = {}) =>
     expect(
       game.accept(

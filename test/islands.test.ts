@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { expect, test } from 'vitest';
 import { Engine } from '../src/engine.js';
 import { foot, full, half, type Point } from '../src/geometry.js';
@@ -37,8 +38,8 @@ function islandSizes(field: Islands) {
 
 test('the one-mile Chase opens with four distinct islands sharing the same shrinking area', () => {
   for (const seed of [42, 90, 491, 800]) {
-    const g = new Engine(seed);
-    g.host = [300, -240];
+    const g = new Engine(seed, { ...gameRules, initial: 20 });
+    g.move(true, [300, -240]);
     const field = new Islands(rules, seed);
     g.islands = field;
     expect(field.count).toBe(0);
@@ -55,15 +56,12 @@ test('the one-mile Chase opens with four distinct islands sharing the same shrin
   }
 });
 
-test('timed additions follow the opening group and a full restoration starts fresh', () => {
+test('timed additions follow the opening group', () => {
   const field = new Islands(rules, 57);
   field.advance(14, 400, origin, clear);
   expect(islandSizes(field)).toHaveLength(4);
   field.advance(2, 500, origin, clear);
   expect(islandSizes(field)).toHaveLength(5);
-  field.restore(0);
-  field.advance(1, 400, origin, clear);
-  expect(islandSizes(field)).toHaveLength(4);
 });
 
 test('creation validates the three island controls', () => {
@@ -82,11 +80,12 @@ test('creation validates the three island controls', () => {
 });
 
 test('the same Chase progress budgets both styles and all island speeds', () => {
-  const edges = new Engine(77),
-    game = new Engine(77),
-    fast = new Engine(77);
+  const edges = new Engine(77, gameRules),
+    game = new Engine(77, gameRules),
+    fast = new Engine(77, gameRules);
   game.islands = new Islands(rules, 77);
   fast.islands = new Islands({ ...rules, variation: 80, perMinute: 12 }, 77);
+  for (const g of [edges, game, fast]) g.move(true, [-439, -460]);
   for (const t of [1, 5, 15, 30, 60]) {
     for (const g of [edges, game, fast]) g.advance(t);
     expect(game.radius).toBe(edges.radius);
@@ -97,8 +96,8 @@ test('the same Chase progress budgets both styles and all island speeds', () => 
   }
   expect(game.islands.mask === fast.islands.mask).toBe(false);
   const mask = game.islands.mask;
-  game.select('Endgame');
-  expect(game.activeIslands?.mask === mask).toBe(true);
+  game.move(false, game.host);
+  expect(game.islands?.mask === mask).toBe(true);
   expect(game.points.length).toBeGreaterThan(0);
   game.advance(80);
   expect(game.islands.mask === mask).toBe(true);
@@ -127,18 +126,20 @@ test('a skipped birth creates no backlog and question limits constrain placement
   expect(field.count).toBe(0);
   field.advance(1, 601, origin, (p) => p[0] > 0);
   expect(field.count).toBe(1);
-  const game = new Engine(42);
+  const game = new Engine(42, gameRules);
   game.islands = new Islands(rules, 42);
   game.questionLimits.push({ center: origin, direction: 'North', yes: true });
+  game.move(true, [-439, -460]);
   game.advance(0.01);
   const data = Buffer.from(game.islands.mask, 'base64');
   expect(data.subarray(0, data.length / 2).some(Boolean)).toBe(true);
   expect(data.subarray(data.length / 2).some(Boolean)).toBe(false);
 });
 
-test('stationary delay, crossing checks and reversible travel', () => {
-  const g = new Engine(90);
+test('island crossings are blocked and stopping preserves coverage', () => {
+  const g = new Engine(90, gameRules);
   g.islands = new Islands(rules, 90);
+  g.move(true, [-439, -460]);
   g.advance(4);
   const data = Buffer.from(g.islands.mask, 'base64');
   const byte = data.findIndex((v) => v !== 0);
@@ -148,18 +149,11 @@ test('stationary delay, crossing checks and reversible travel', () => {
   const before = g.islands.count;
   g.move(true, [g.host[0] + 5, g.host[1]]);
   g.advance(6);
-  g.stop();
-  g.advance(6.4);
-  expect(g.islands.count).toBe(before);
-  g.advance(7);
   expect(g.islands.count).toBeGreaterThan(before);
-  g.tune({ ...g.settings, permanentShrink: false }, true);
-  g.move(true, [g.host[0] + 40, g.host[1]]);
-  expect(g.radius).toBe(full);
-  expect(g.islands.count).toBe(0);
+  const stopped = g.islands.mask;
   g.stop();
   g.advance(9);
-  expect(g.islands.count).toBeGreaterThan(0);
+  expect(g.islands.mask).toBe(stopped);
 });
 
 test('a released gap fills incrementally without reopening permanent cells', () => {

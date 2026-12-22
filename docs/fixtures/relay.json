@@ -17,6 +17,21 @@
         -122.626
       ],
       "sideM": 1609.344,
+      "hide": {
+        "initial": 100,
+        "final": 15,
+        "share": false,
+        "minutes": {
+          "short": 5,
+          "long": 5,
+          "direction": 5,
+          "street": 5,
+          "business": 5,
+          "feet": 5,
+          "selfie": 5,
+          "random": 5
+        }
+      },
       "headStartMinutes": 0,
       "tooFar": false,
       "permanentQuestions": true,
@@ -63,23 +78,6 @@
         368,
         420
       ],
-      "settings": {
-        "sensitivity": 3.6576000000000004,
-        "permanentQuestions": true,
-        "permanentShrink": true,
-        "requireNewGround": true,
-        "showHiderRoute": false,
-        "corridorWidth": 30.48,
-        "delay": 0.5,
-        "initialClosing": 6.096,
-        "finalClosing": 4.572,
-        "recession": 12,
-        "endClosing": 60.96,
-        "trigger": 76.2,
-        "endDelay": 0.5,
-        "endExpansion": 12.192
-      },
-      "mode": "Auto",
       "speed": 4,
       "tooClose": false
     }
@@ -96,6 +94,21 @@
         -122.626
       ],
       "sideM": 1609.344,
+      "hide": {
+        "initial": 100,
+        "final": 15,
+        "share": false,
+        "minutes": {
+          "short": 5,
+          "long": 5,
+          "direction": 5,
+          "street": 5,
+          "business": 5,
+          "feet": 5,
+          "selfie": 5,
+          "random": 5
+        }
+      },
       "headStartMinutes": 0,
       "tooFar": false,
       "permanentQuestions": true,
@@ -185,6 +198,21 @@
         -122.62
       ],
       "sideM": 1609.344,
+      "hide": {
+        "initial": 100,
+        "final": 15,
+        "share": false,
+        "minutes": {
+          "short": 5,
+          "long": 5,
+          "direction": 5,
+          "street": 5,
+          "business": 5,
+          "feet": 5,
+          "selfie": 5,
+          "random": 5
+        }
+      },
       "headStartMinutes": 0,
       "tooFar": false,
       "permanentQuestions": true,
@@ -231,23 +259,6 @@
         311.25677662123223,
         0
       ],
-      "settings": {
-        "sensitivity": 3.6576000000000004,
-        "permanentQuestions": true,
-        "permanentShrink": true,
-        "requireNewGround": true,
-        "showHiderRoute": false,
-        "corridorWidth": 30.48,
-        "delay": 0.5,
-        "initialClosing": 6.096,
-        "finalClosing": 4.572,
-        "recession": 12,
-        "endClosing": 60.96,
-        "trigger": 76.2,
-        "endDelay": 0.5,
-        "endExpansion": 12.192
-      },
-      "mode": "Auto",
       "speed": 4,
       "tooClose": false
     }
@@ -264,6 +275,21 @@
         -122.62
       ],
       "sideM": 1609.344,
+      "hide": {
+        "initial": 100,
+        "final": 15,
+        "share": false,
+        "minutes": {
+          "short": 5,
+          "long": 5,
+          "direction": 5,
+          "street": 5,
+          "business": 5,
+          "feet": 5,
+          "selfie": 5,
+          "random": 5
+        }
+      },
       "headStartMinutes": 0,
       "tooFar": false,
       "permanentQuestions": true,

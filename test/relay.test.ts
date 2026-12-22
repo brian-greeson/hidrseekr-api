@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import sharp from "sharp";
 import { once, on } from "node:events";
 import { WebSocket } from "ws";
@@ -61,7 +62,12 @@ async function phone() {
       return JSON.parse((await inbox.next()).value![0]!.toString());
     },
     send(type: string, fields = {}) {
-      socket.send(JSON.stringify({ type, ...fields }));
+      socket.send(JSON.stringify({
+        type,
+        ...(["create", "join", "resume"].includes(type) && { protocolVersion: 2 }),
+        ...(type === "create" && { hide: gameRules }),
+        ...fields,
+      }));
     },
     async read(type: string) {
       const m = JSON.parse((await inbox.next()).value![0]!.toString());
@@ -94,9 +100,9 @@ test("limits floods", async () => {
   expect((await once(p.socket, "close"))[0]).toBe(1008);
 });
 
-async function create() {
+async function create(islands = false) {
   const h = await phone();
-  h.send("create");
+  h.send("create", islands ? { islands: { perMinute: 4, variation: 10, protectionFt: 250 } } : {});
   const created = await h.read("created");
   expect(created.code).toMatch(/^\d{6}$/);
   return { h, ...created } as {
@@ -106,8 +112,8 @@ async function create() {
     token: string;
   };
 }
-async function pair() {
-  const host = await create();
+async function pair(islands = false) {
+  const host = await create(islands);
   const { h, code, sessionId } = host;
   const j = await phone();
   j.send("join", { code });
@@ -162,12 +168,16 @@ async function maps(h: Phone, j: Phone) {
   const a = await h.read("state"),
     b = await j.read("state");
   expect(a.seq).toBe(b.seq);
+  expect(a.payload.hide).toEqual(gameRules);
+  expect(b.payload.hide).toEqual(gameRules);
+  for (const key of ["settings", "mode", "route"]) expect(a.payload).not.toHaveProperty(key);
   expect(a.payload.points).toEqual(b.payload.points);
   expect(a.payload.zone).toEqual(b.payload.zone);
   expect(a.payload.seeker).toEqual(b.payload.own);
   expect(
     Object.keys(b.payload).every((k) =>
       [
+        "hide", "hideResult", "islandMask",
         "headStartMinutes", "canEditDuration", "tooFar", "waitingCircle", "headStart",
         "score",
         "accepted",
@@ -198,8 +208,8 @@ async function maps(h: Phone, j: Phone) {
   return a.payload;
 }
 const manual = { action: "source", source: "Manual" };
-async function synced() {
-  const p = await pair();
+async function synced(islands = false) {
+  const p = await pair(islands);
   const { h, j, sessionId } = p;
   for (const c of [h, j]) {
     c.send("input", frame(sessionId, manual));
@@ -537,7 +547,7 @@ test("Endgame during a pending upload discards the photo and leaves the next car
   });
   try {
     await vi.waitFor(() => expect(images.size).toBe(1));
-    h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+    h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 3));
     expect((await maps(h, j)).questions.open).toBeUndefined();
     j.send("input", frame(sessionId, { action: "ask", phase: "endgame", card: "selfie" }, 3));
     expect((await maps(h, j)).questions.open.id).not.toBe(id);
@@ -621,8 +631,8 @@ test("moving across North updates the hider preview and submits the final answer
   expect(retry.open.id).not.toBe(photo.id);
 });
 
-test("only the seeker can send a find in Endgame, only the hider can decide, then roles swap", async () => {
-  const { h, j, sessionId, token, seekerToken } = await synced();
+test.each([false, true])("Found permissions, rejection, confirmation and role swap, islands %s", async (islands) => {
+  const { h, j, sessionId, token, seekerToken } = await synced(islands);
   const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/");
   const data = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
     .jpeg()
@@ -634,9 +644,11 @@ test("only the seeker can send a find in Endgame, only the hider can decide, the
       body: new Uint8Array(data),
     });
   expect((await put(seekerToken)).status).toBe(409);
-  h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+  h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 3));
   await maps(h, j);
   expect((await put(token)).status).toBe(403);
+  j.send("input", frame(sessionId, { action: "ask", card: "short", phase: "chase" }, 2));
+  await j.error("invalidPayload");
   j.send("input", frame(sessionId, { action: "ask", card: "short", phase: "endgame" }, 2));
   const question = (await maps(h, j)).questions.open;
   expect((await put(seekerToken)).status).toBe(201);
@@ -670,6 +682,11 @@ test("only the seeker can send a find in Endgame, only the hider can decide, the
     payload: { status: "waiting", accepted: 6 },
   });
   expect(a.payload).not.toHaveProperty("seeker");
+  for (const { payload } of [a, b]) {
+    expect(payload.hide).toEqual(gameRules);
+    expect(payload.phase).toBe("chase");
+    expect(!!payload.islandMask).toBe(islands);
+  }
   expect(b).toMatchObject({
     role: "host",
     roundId: 2,
@@ -682,13 +699,17 @@ test("only the seeker can send a find in Endgame, only the hider can decide, the
   h.socket.terminate();
   await j.read("peerStatus");
   const resumed = await phone();
+  resumed.send("resume", { sessionId, token, protocolVersion: 1 });
+  await resumed.error("updateRequired");
   resumed.send("resume", { sessionId, token });
   expect(await resumed.read("resumed")).toMatchObject({ role: "seeker", nextSeq: 7 });
+  expect((await j.read("peerStatus")).connected).toBe(true);
+  expect((await maps(j, resumed)).phase).toBe("chase");
 });
 
 test("a late find upload cannot attach to the next round", async () => {
   const { h, j, sessionId, seekerToken } = await synced();
-  h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 3));
+  h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 3));
   await maps(h, j);
   const gate = Promise.withResolvers<void>();
   holdUpload = gate.promise;
@@ -707,7 +728,7 @@ test("a late find upload cannot attach to the next round", async () => {
     await maps(h, j);
     h.send("input", frame(sessionId, { action: "start" }, 5, 2));
     await maps(h, j);
-    h.send("input", frame(sessionId, { action: "phase", mode: "Endgame" }, 6, 2));
+    h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 6, 2));
     expect((await maps(h, j)).find).toBeUndefined();
   } finally {
     gate.resolve();
@@ -766,7 +787,7 @@ test("names and game ownership survive swaps, active time includes rejected revi
   time += 5000;
   send(h, "continue");
   await maps(h, j);
-  send(h, "phase", { mode: "Endgame" });
+  send(h, "manual", { point: [368, 420], ended: true });
   await maps(h, j);
   expect((await find(guest.token)).status).toBe(201);
   const first = await maps(h, j);
@@ -792,7 +813,7 @@ test("names and game ownership survive swaps, active time includes rejected revi
   send(j, "start");
   await maps(j, h);
   time += 6900;
-  send(j, "phase", { mode: "Endgame" });
+  send(j, "manual", { point: [368, 420], ended: true });
   await maps(j, h);
   expect((await find(token)).status).toBe(201);
   const third = await maps(j, h);
@@ -834,7 +855,7 @@ test("paired head start blocks early Found without interrupting scoring", async 
   expect(state.score.players[0].seconds).toBe(5);
 });
 
-test("rejects invalid island and Hide settings and accepts a valid Chase configuration", async () => {
+test("rejects invalid island and Hide settings and accepts valid settings", async () => {
   const h = await phone();
   const islands = { perMinute: 12, variation: 10, protectionFt: 250 };
   h.send("create", { islands: { ...islands, perMinute: 13 } });
@@ -843,4 +864,29 @@ test("rejects invalid island and Hide settings and accepts a valid Chase configu
   await h.error("invalidMessage");
   h.send("create", { islands });
   await h.read("created");
+});
+
+test("old clients cannot create, consume an invite or resume", async () => {
+  const h = await phone();
+  const j = await phone();
+  for (const protocolVersion of [undefined, 1]) {
+    h.send("create", { protocolVersion });
+    await h.error("updateRequired");
+    j.send("resume", { protocolVersion, sessionId: "old", token: "old" });
+    await j.error("updateRequired");
+  }
+  for (const hide of [undefined, null]) {
+    h.send("create", { hide });
+    await h.error("invalidMessage");
+  }
+  h.send("create");
+  const { code } = await h.read("created");
+  for (const protocolVersion of [undefined, 1]) {
+    j.send("join", { protocolVersion, code });
+    await j.error("updateRequired");
+  }
+  j.send("join", { code });
+  await j.read("paired");
+  await h.read("paired");
+  await maps(h, j);
 });

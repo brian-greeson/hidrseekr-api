@@ -1,6 +1,7 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { Game } from "../dist/src/game.js";
 import { writeFileSync } from "node:fs";
-const g = new Game();
+const g = new Game(gameRules);
 g.headStartMinutes = 0;
 const sessionId = "example";
 const examples = { created: { type: "created", sessionId, token: "sample", code: "004201" } };

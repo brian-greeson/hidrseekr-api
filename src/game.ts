@@ -3,8 +3,9 @@ import { HeadStart, waitingRadius } from "./head-start.js";
 import { Scoring } from "./scoring.js";
 import { Questions } from "./questions.js";
 import { randomInt } from "node:crypto";
-import { Detector, Engine, defaults, type Settings } from "./engine.js";
-import { half, foot, distance, project, add, mul, full, type Point } from "./geometry.js";
+import { Detector, Engine } from "./engine.js";
+import type { HideRules } from "./hide.js";
+import { half, distance, project, full, type Point } from "./geometry.js";
 
 export type Message = Record<string, unknown>;
 export function exact(m: Message, ...keys: string[]) {
@@ -29,27 +30,6 @@ type Role = "host" | "seeker";
 const roles = ["host", "seeker"] as const;
 function number(x: unknown, min: number, max: number): x is number {
   return typeof x === "number" && Number.isFinite(x) && x >= min && x <= max;
-}
-function tuning(s: unknown): s is Settings {
-  if (!record(s) || !exact(s, ...Object.keys(defaults))) return false;
-  const feet = (n: unknown, a: number, b: number) => number(n, a * foot - 1e-9, b * foot + 1e-9);
-  return (
-    typeof s.showHiderRoute === "boolean" &&
-    typeof s.permanentQuestions === "boolean" &&
-    typeof s.permanentShrink === "boolean" &&
-    typeof s.requireNewGround === "boolean" &&
-    feet(s.corridorWidth, 50, 500) &&
-    feet(s.sensitivity, 2, 60) &&
-    number(s.delay, 0, 5) &&
-    feet(s.initialClosing, 2, 200) &&
-    feet(s.finalClosing, 2, 200) &&
-    Number(s.initialClosing) >= Number(s.finalClosing) &&
-    number(s.recession, 1, 50) &&
-    feet(s.trigger, 25, 1000) &&
-    feet(s.endClosing, 10, 500) &&
-    feet(s.endExpansion, 5, 500) &&
-    number(s.endDelay, 0, 30)
-  );
 }
 const freshMs = 3000;
 const outdatedMs = 15000;
@@ -131,7 +111,10 @@ export class Game {
     q.sync(this.engine);
   }
   next = { host: 1, seeker: 1 };
-  engine = new Engine(randomInt(10000));
+  engine: Engine;
+  constructor(rules: HideRules) {
+    this.engine = new Engine(randomInt(10000), rules);
+  }
   players = { host: new Player(), seeker: new Player() };
   center: Point = [45.527, -122.626];
   private chooseCenter = true;
@@ -145,8 +128,6 @@ export class Game {
   private geometry = "";
   private markers = "";
   private seekerMarker: Point | undefined;
-  private routeIndex = 0;
-  private sentEnd: Point | undefined;
   private get ready() {
     return this.players.host.ready && this.players.seeker.ready;
   }
@@ -253,10 +234,9 @@ export class Game {
     this.held = false;
     this.stopAt = Infinity;
     const previous = this.engine;
-    this.engine = new Engine(randomInt(10000), previous.settings);
+    this.engine = new Engine(randomInt(10000), previous.hide);
     if (previous.islands)
       this.engine.islands = new Islands(previous.islands.rules, this.engine.seed);
-    if (previous.hide) this.engine.hide = previous.hide;
     for (const role of roles) {
       const old = this.players[role];
       const p = (this.players[role] = new Player());
@@ -328,7 +308,7 @@ export class Game {
           p.phase !== g.phase ||
           typeof p.card !== "string" ||
           !(p.card === "direction" ? fields("card", "phase", "axis") : fields("card", "phase")) ||
-          !this.questions.ask(p.card, p.axis, g.zone ? 5 : g.hide?.minutes[p.card])
+          !this.questions.ask(p.card, p.axis, g.zone ? 5 : g.hide.minutes[p.card])
         )
           return bad;
         return;
@@ -422,7 +402,7 @@ export class Game {
           p.capturedMs / 1000,
           p.accuracyM,
           p.speedMps as number | undefined,
-          !!g.hide && !g.zone && !this.headStart && role === "host",
+          !g.zone && !this.headStart && role === "host",
         );
         if (!estimate) return "oldFix";
         player.sampleAt = now - age;
@@ -439,32 +419,9 @@ export class Game {
         this.center = p.center as Point;
         this.reset();
         return;
-      case "tune":
-        if (g.hide) return bad;
-        if (!fields("settings") || !record(p.settings)) return bad;
-        const settings = { permanentQuestions: true, permanentShrink: true, ...p.settings };
-        if (!tuning(settings)) return bad;
-        if (!settings.permanentQuestions && g.settings.permanentQuestions) {
-          for (const answer of this.questions.history) if (answer.center) answer.permanent = false;
-          this.questions.sent = 0;
-        }
-        g.tune(settings, this.status === "playing" && !this.headStart);
-        return;
       case "speed":
         if (!fields("speed") || !number(p.speed, 0, 10)) return bad;
         this.speed = p.speed;
-        return;
-      case "phase":
-        if (g.hide) return bad;
-        if (
-          this.headStart ||
-          this.find?.status === "pending" ||
-          !fields("mode") ||
-          this.status !== "playing" ||
-          !(p.mode === "Auto" || p.mode === "Chase" || p.mode === "Endgame")
-        )
-          return bad;
-        g.select(p.mode);
         return;
       case "headStart":
         if (this.durationLocked || this.status !== "waiting" || this.scoring.player(role) !== 1)
@@ -506,13 +463,13 @@ export class Game {
     return {
       center: this.center,
       sideM: half * 2,
-      ...(g.hide && { hide: g.hide }),
+      hide: g.hide,
       headStartMinutes: this.headStartMinutes,
       headStart: this.headStart?.state,
       waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.seeker.ready
         ? { center: g.seeker, radiusM: waitingRadius } : undefined,
       tooFar: this.tooFar,
-      permanentQuestions: g.settings.permanentQuestions,
+      permanentQuestions: true,
       status: this.status,
       phase: g.phase,
       zone: g.zone ? { center: g.zone, radiusM: g.limit } : null,
@@ -542,7 +499,7 @@ export class Game {
       state: {
         ...this.common(),
         points: this.engine.points,
-        islandMask: this.engine.activeIslands?.mask,
+        islandMask: this.engine.islands?.mask,
       },
       host: player("host"),
       seeker: player("seeker"),
@@ -555,10 +512,10 @@ export class Game {
     const common = this.common();
     const q = this.questions;
     const questions = q.state();
-    const hide = g.hide && !g.zone && !this.headStart &&
+    const showClock = !g.zone && !this.headStart &&
       (this.status === "playing" || this.status === "paused");
     const secondsLeft = Math.max(0, Math.ceil((g.moveMs - 1e-6) / 1000));
-    const clock = hide
+    const clock = showClock
       ? { seconds: secondsLeft, moving: this.status === "playing" && g.moving && !g.freeMove }
       : undefined;
     const clockKey = JSON.stringify(clock ?? null);
@@ -576,8 +533,6 @@ export class Game {
       common,
       this.find,
       g.outside,
-      g.mode,
-      g.settings,
       this.speed,
       this.close,
       ...roles.map((r) => [this.players[r].source, this.players[r].issue]),
@@ -614,7 +569,7 @@ export class Game {
       this.lastPreview = preview;
       const points = publishMap && (transition || key !== this.geometry) ? g.points : undefined;
       const islandMask = points && g.islands && (!g.zone || transition)
-        ? g.activeIslands?.compressedMask ?? "" : undefined;
+        ? g.islands?.compressedMask ?? "" : undefined;
       const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
       if (publishMap) {
         this.previous = control;
@@ -629,7 +584,7 @@ export class Game {
           role === "seeker" &&
           (!publishMap ||
             (!scoreChanged && !questionChanged && !points && !seekerChanged &&
-              !(clockChanged && g.hide?.share)))
+              !(clockChanged && g.hide.share)))
         )
           continue;
         const player = this.players[role];
@@ -641,7 +596,7 @@ export class Game {
           ...(this.find && { find: this.find }),
           questions,
           ...(clock && role === "host" && { moveClock: clock }),
-          ...(clock && role === "seeker" && g.hide?.share && { moveClock: { seconds: secondsLeft } }),
+          ...(clock && role === "seeker" && g.hide.share && { moveClock: { seconds: secondsLeft } }),
           ...(q.result && (!g.zone || q.misses === 4) && {
             hideResult: {
               id: q.result.id,
@@ -654,7 +609,7 @@ export class Game {
           points,
           ...(islandMask !== undefined && { islandMask }),
           fixedOutline: g.zone && transition && !g.islands ? g.fixedOutline : undefined,
-          snap: transition || (!g.zone && g.settings.permanentShrink),
+          snap: transition || !g.zone,
           own: g[role],
           source: player.source,
           issue: player.issue,
@@ -673,8 +628,6 @@ export class Game {
                   blocked: g.blocked,
                   preview,
                   seeker: g.seeker,
-                  settings: g.settings,
-                  mode: g.mode,
                   speed: this.speed,
                   tooClose: this.close,
                 },
@@ -689,28 +642,5 @@ export class Game {
         send(role, { type: "answers", sessionId, roundId: this.roundId, index: q.sent, answers });
       q.sent += answers.length;
     }
-    if (force || !g.settings.showHiderRoute || !g.trail.segments.length) {
-      this.routeIndex = 0;
-      this.sentEnd = undefined;
-    }
-    if (!g.settings.showHiderRoute || !g.trail.segments.length) return;
-    // The last straight segment can grow. Replace it in place on the host.
-    const segments = g.trail.segments;
-    const last = segments.at(-1)!;
-    const end = add(last.start, mul(last.dir, last.len));
-    if (
-      this.routeIndex === segments.length &&
-      this.sentEnd?.[0] === end[0] &&
-      this.sentEnd[1] === end[1]
-    )
-      return;
-    if (!transition && now !== this.lastFrame && this.routeIndex === segments.length) return;
-    const index = Math.max(0, this.routeIndex - 1);
-    const route = segments
-      .slice(index, index + 100)
-      .map((s) => [s.start, add(s.start, mul(s.dir, s.len))]);
-    send("host", { type: "route", sessionId, roundId: this.roundId, index, route });
-    this.routeIndex = index + route.length;
-    this.sentEnd = end;
   }
 }

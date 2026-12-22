@@ -1,5 +1,5 @@
 import { Islands, validIslands } from "./islands.js";
-import { validHide } from "./hide.js";
+import { validHide, type HideRules } from "./hide.js";
 import { GameEvents, type Push } from "./alerts.js";
 import { discard, type PhotoStore } from "./photos.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
@@ -68,14 +68,17 @@ export class Session {
     );
   }
 
-  readonly game = new Game();
+  readonly game: Game;
   readonly photos = new Map<string, string>();
   constructor(
     public host: Client | undefined,
     readonly code: string,
     readonly expires: number,
+    rules: HideRules,
     private push?: Push,
-  ) {}
+  ) {
+    this.game = new Game(rules);
+  }
 }
 
 export class Sessions {
@@ -194,6 +197,8 @@ export class Sessions {
     this.expire(now);
     if (!c.open) return;
     const s = c.session;
+    if ((m.type === "create" || m.type === "join" || m.type === "resume") && m.protocolVersion !== 2)
+      return c.error("updateRequired");
     switch (m.type) {
       case "alerts":
         if (!this.push || !s?.paired || (c !== s.host && c !== s.seeker))
@@ -219,7 +224,7 @@ export class Sessions {
       case "resume": {
         if (s) return c.error("busy");
         if (
-          !fields(m, "sessionId", "token") ||
+          !fields(m, "protocolVersion", "sessionId", "token") ||
           typeof m.sessionId !== "string" ||
           typeof m.token !== "string"
         )
@@ -252,7 +257,7 @@ export class Sessions {
       case "create": {
         const name = playerName(m, 1);
         const keys = ["name", "hide", "islands"].filter((key) => key in m);
-        if (!name || !fields(m, ...keys) || ("hide" in m && !validHide(m.hide)) ||
+        if (!name || !fields(m, "protocolVersion", ...keys) || !validHide(m.hide) ||
             ("islands" in m && !validIslands(m.islands)))
           return c.error("invalidMessage");
         if (s) return c.error("busy");
@@ -261,9 +266,8 @@ export class Sessions {
         do {
           code = randomInt(1000000).toString().padStart(6, "0");
         } while (this.codes.has(code));
-        const session = new Session(c, code, now + inviteLifetimeMs, this.push);
+        const session = new Session(c, code, now + inviteLifetimeMs, m.hide, this.push);
         session.game.scoring.names[1] = name;
-        if (validHide(m.hide)) session.game.engine.hide = m.hide;
         if (validIslands(m.islands))
           session.game.engine.islands = new Islands(m.islands, session.game.engine.seed);
         c.session = session;
@@ -280,7 +284,7 @@ export class Sessions {
         const name = playerName(m, 2);
         if (
           !name ||
-          !(fields(m, "code") || fields(m, "code", "name")) ||
+          !(fields(m, "protocolVersion", "code") || fields(m, "protocolVersion", "code", "name")) ||
           typeof m.code !== "string" ||
           !/^\d{6}$/.test(m.code)
         )

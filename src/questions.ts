@@ -28,13 +28,13 @@ export class Questions {
       this.cooldown.clear();
       this.close();
     }
-    if (g.hide && !g.zone && this.open && this.elapsedMs >= this.dueMs) {
+    if (!g.zone && this.open && this.elapsedMs >= this.dueMs) {
       this.result = { id: this.open.id, kind: "expired" };
       this.close();
       g.miss(++this.misses);
       if (g.zone) return this.sync(g);
     }
-    g.freeMove = !!(g.hide && !g.zone && this.open);
+    g.freeMove = !!(!g.zone && this.open);
     g.overdue = this.elapsedMs >= this.dueMs;
   }
   private close() {
@@ -70,7 +70,7 @@ export class Questions {
   answer(g: Engine, id: string, action: "submit" | "cantAnswer" | "photo", now: number) {
     const q = this.open;
     if (!q || q.id !== id) return false;
-    if (g.hide && !g.zone && this.elapsedMs >= this.dueMs) {
+    if (!g.zone && this.elapsedMs >= this.dueMs) {
       this.sync(g);
       return false;
     }
@@ -82,14 +82,13 @@ export class Questions {
       else {
         answer.yes = this.preview(g)!;
         answer.center = [...g.seeker];
-        answer.permanent = g.settings.permanentQuestions;
-        if (answer.permanent)
-          g.questionLimits.push({ ...q, center: answer.center, yes: answer.yes });
+        answer.permanent = true;
+        g.questionLimits.push({ ...q, center: answer.center, yes: answer.yes });
         this.used.add(q.card);
       }
       this.history.push(answer);
     }
-    if (g.hide && !g.zone) {
+    if (!g.zone) {
       this.misses = 0;
       const awardMs = action === "cantAnswer" ? 0 : this.dueMs - this.elapsedMs;
       this.result = { id, kind: action === "cantAnswer" ? "skipped" : "answered", awardMs };

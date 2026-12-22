@@ -1,16 +1,11 @@
-// Synthetic load only. Generate a serpentine trail and keep all games active.
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
+// Measure paired sessions moving at zero Move Time.
 import { Game } from "../dist/src/game.js";
-const games = Array.from({ length: 64 }, () => new Game());
+const games = Array.from({ length: 64 }, () => new Game(gameRules));
 const initial = process.memoryUsage().heapUsed;
 for (const game of games) {
   const g = game.engine;
-  g.mode = "Chase";
-  for (let i = 0; i < 4000; i++) {
-    const row = Math.floor(i / 100);
-    const x = i % 100;
-    g.move(true, [(row % 2 ? 99 - x : x) * 14 - 700, row * 30 - 600 + Math.sin(x)]);
-  }
-  g.stop();
+  g.move(true, [-439, -460]);
   game.status = "playing";
   for (const p of Object.values(game.players)) {
     p.source = "Manual";
@@ -34,7 +29,6 @@ for (let tick = 1; tick <= 200; tick++) {
 frames.sort((a, b) => a - b);
 console.log({
   games: games.length,
-  segmentsPerGame: games[0].engine.trail.segments.length,
   heapDeltaMB: (prepared - initial) / 1e6,
   snapshots: count,
   p95Ms: frames[189],

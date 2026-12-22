@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 // This test creates its own PostgreSQL cluster and never reads DATABASE_URL.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -93,9 +94,9 @@ try {
   });
   const host = phone(),
     friend = phone();
-  sessions.handle(host, { type: "create", name: "First" }, now);
+  sessions.handle(host, { type: "create", protocolVersion: 2, hide: gameRules, name: "First" }, now);
   const session = host.session;
-  sessions.handle(friend, { type: "join", code: session.code, name: "Second" }, now);
+  sessions.handle(friend, { type: "join", protocolVersion: 2, code: session.code, name: "Second" }, now);
   const input = (phone, action, extra = {}) => {
     const role = phone === session.host ? "host" : "seeker";
     sessions.handle(

@@ -22,9 +22,8 @@ const rules = {
 };
 
 function round(share = false, headStart = 0) {
-  const game = new Game();
+  const game = new Game({ ...rules, share });
   const g = game.engine;
-  g.hide = { ...rules, share };
   const q = game.questions;
   const send = (role: 'host' | 'seeker', payload: object, now = 0) =>
     game.accept(
@@ -75,7 +74,10 @@ test('creation requires all eight valid durations and independent speeds', () =>
   ])
     expect(validHide(value)).toBe(false);
   const { g, send } = round();
-  expect(send('host', { action: 'tune', settings: g.settings })).toBeTruthy();
+  expect(send('host', { action: 'tune', settings: g.settings })).toBe('invalidPayload');
+  for (const mode of ['Auto', 'Chase', 'Endgame'])
+    expect(send('host', { action: 'phase', mode })).toBe('invalidPayload');
+  expect(g.phase).toBe('chase');
   expect(send('host', { action: 'reset' })).toBeUndefined();
 });
 
@@ -106,7 +108,7 @@ test.each([0.4, 1.5, 5])('stop, retrace and run at %s m/s charge only moving sec
   g.stop();
   g.advance(60);
   expect(g.radius).toBeCloseTo(full - 30 * foot);
-  expect(g.trail.segments).toHaveLength(0);
+  expect(g).not.toHaveProperty("trail");
 });
 
 test.each([false, true])(
@@ -191,7 +193,7 @@ test('proximity cancels free travel and clears reserve without counting a miss',
 
 test('bank over an hour, no cap, and pause keeps remaining time', () => {
   const { g, game, ask, send, q } = round();
-  g.hide!.minutes = { ...rules.minutes, short: 70 };
+  g.hide.minutes = { ...rules.minutes, short: 70 };
   const questionId = ask(0);
   send('host', { action: 'pause' }, 1000);
   game.tick(40000);
@@ -232,10 +234,10 @@ test('hidden clock updates have no seeker frame and no private reward on resync'
 
 test('all photo timers use configured active time and retain the five-minute cooldown', () => {
   const { g, q, game, ask } = round();
-  g.hide!.minutes = { ...rules.minutes };
+  g.hide.minutes = { ...rules.minutes };
   let now = 0;
   for (const card of ['street', 'business', 'feet', 'selfie', 'random']) {
-    g.hide!.minutes[card] = 2;
+    g.hide.minutes[card] = 2;
     const id = ask(now, card);
     expect(q.state().remaining).toBe(120);
     game.tick((now += 25000));
@@ -284,7 +286,7 @@ test('movement shrink is independent of tick frequency for either speed curve', 
   ] as const) {
     const run = (steps: number) => {
       const { g } = round();
-      g.hide = { ...rules, initial, final };
+      Object.assign(g.hide, { initial, final });
       g.moveMs = 1250;
       g.move(true, [-439, -460]);
       for (let i = 1; i <= steps; ++i) g.advance((5 * i) / steps);

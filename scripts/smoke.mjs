@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { once, on } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -54,9 +55,9 @@ async function run() {
   console.log("Compiled server HTTP checks passed");
   const host = await phone();
   let seeker = await phone();
-  host.send("create");
+  host.send("create", { protocolVersion: 2, hide: gameRules });
   const { sessionId, code } = (await host.read("created")).m;
-  seeker.send("join", { code });
+  seeker.send("join", { protocolVersion: 2, code });
   const { token } = (await seeker.read("paired")).m;
   await host.read("paired");
   let h = 1,
@@ -88,19 +89,16 @@ async function run() {
   await map();
   input(host, { action: "start" });
   check((await map()).status === "playing", "start");
+  input(host, { ...fixtures.hostGPS.payload, coordinate: [45.5201, -122.62],
+    speedMps: 1, capturedMs: fixtures.hostGPS.payload.capturedMs + 1000 });
+  // The private moving flag changes before the first shared boundary update.
+  const moving = (await host.read("state")).m;
+  check(moving.payload.moveClock.moving && !moving.payload.points, "private movement");
   let previous = [];
-  for (let i = 1; i <= 10; i++) {
-    for (const [socket, fix] of [
-      [host, fixtures.hostGPS],
-      [seeker, fixtures.seekerGPS],
-    ]) {
-      input(socket, { ...fix.payload, capturedMs: fix.payload.capturedMs + i * 1000 });
-    }
-    for (let j = 0; j < 4; j++) {
-      const { points } = await map();
-      check(points.length >= 3 && points.every(p => insideOutline(previous, p)), "chase");
-      previous = points;
-    }
+  for (let i = 0; i < 6; i++) {
+    const { points } = await map();
+    check(points.length >= 3 && points.every(p => insideOutline(previous, p)), "chase");
+    previous = points;
   }
   input(host, { action: "pause" });
   while ((await map()).status !== "paused") {}
@@ -114,7 +112,7 @@ async function run() {
   seeker.socket.terminate();
   await host.read("peerStatus");
   seeker = await phone();
-  seeker.send("resume", { sessionId, token });
+  seeker.send("resume", { protocolVersion: 2, sessionId, token });
   check((await seeker.read("resumed")).m.nextSeq === s, "resume sequence");
   await host.read("peerStatus");
   await map();

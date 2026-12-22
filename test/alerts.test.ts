@@ -1,3 +1,4 @@
+import gameRules from "../docs/fixtures/rules.json" with { type: "json" };
 import { expect, test, vi } from "vitest";
 import { Session, Sessions } from "../src/sessions.js";
 import type { Client } from "../src/relay.js";
@@ -14,7 +15,7 @@ test("only paired background devices receive pushes, with local fallback on reje
   const registration = { type: "alerts", ...device };
   sessions.handle(host, registration, 0);
   expect(error).toHaveBeenCalledWith("unauthorized");
-  const session = new Session(host, "123456", 5000, push);
+  const session = new Session(host, "123456", 5000, gameRules, push);
   session.paired = true;
   session.seeker = seeker;
   host.session = seeker.session = session;
