@@ -2,15 +2,22 @@ import { Game } from "../src/game.js";
 import { expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { defaults, Engine, Detector } from "../src/engine.js";
-import { distance, insideOutline, type Point } from "../src/geometry.js";
+import { distance, foot, insideOutline, type Point } from "../src/geometry.js";
 const fixtures = JSON.parse(readFileSync("docs/fixtures/engine.json", "utf8"));
+// Replay the retired Swift playground at its recorded speeds and corridor width.
+const replaySettings = {
+  ...defaults,
+  permanentShrink: false,
+  initialClosing: 100 * foot,
+  corridorWidth: 30 * foot,
+};
 test.each([0, 0.05, 0.223])("Swift gameplay and all vertex coordinates at tick %s", (tick) => {
-  let g = new Engine(fixtures.seed, { ...defaults, permanentShrink: false }),
+  let g = new Engine(fixtures.seed, replaySettings),
     last = 0;
   for (const step of fixtures.steps) {
     const { time, op, input } = step;
     if (op === "reset") {
-      g = new Engine(fixtures.seed, { ...defaults, permanentShrink: false });
+      g = new Engine(fixtures.seed, replaySettings);
       g.host = [0, 0];
       g.seeker = [200, 0];
       g.resume(time);
@@ -37,6 +44,30 @@ test.each([0, 0.05, 0.223])("Swift gameplay and all vertex coordinates at tick %
     expect(points.every((p: Point, i) => distance(p, step.points[i]) < 0.01)).toBe(true);
   }
 });
+test("Chase defaults and corridor limits match the tuning controls", () => {
+  const game = new Game();
+  expect(game.engine.settings.corridorWidth).toBe(100 * foot);
+  expect(game.engine.settings.initialClosing).toBe(20 * foot);
+  expect(game.engine.settings.finalClosing).toBe(15 * foot);
+  const tune = (width: number) =>
+    game.accept(
+      "host",
+      {
+        type: "input",
+        sessionId: "s",
+        seq: game.next.host,
+        roundId: game.roundId,
+        payload: { action: "tune", settings: { ...defaults, corridorWidth: width * foot } },
+      },
+      0,
+    );
+  for (const width of [50, 100, 500]) {
+    expect(tune(width)).toBeUndefined();
+    expect(game.engine.settings.corridorWidth).toBe(width * foot);
+  }
+  for (const width of [49, 501]) expect(tune(width)).toBe("invalidPayload");
+});
+
 test("GPS estimates and stops match Swift", () => {
   const d = new Detector();
   for (const [time, x, speed, expected, stop] of fixtures.gps) {

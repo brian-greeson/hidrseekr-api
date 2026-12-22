@@ -7,6 +7,65 @@ const rules = { perMinute: 4, variation: 10, protectionFt: 250 };
 const origin: Point = [0, 0];
 const clear = () => true;
 
+// Count separate patches on the phones' mask, not just internal island centers.
+function islandSizes(field: Islands) {
+  const n = 384,
+    bits = Buffer.from(field.mask, 'base64');
+  const sizes: number[] = [],
+    stack: number[] = [];
+  function visit(i: number) {
+    const bit = 1 << (i & 7);
+    if (!(bits[i >> 3]! & bit)) return;
+    bits[i >> 3] = bits[i >> 3]! & ~bit;
+    stack.push(i);
+  }
+  for (let i = 0; i < n * n; i++) {
+    visit(i);
+    let size = 0;
+    while (stack.length) {
+      const j = stack.pop()!;
+      size++;
+      if (j % n) visit(j - 1);
+      if (j % n < n - 1) visit(j + 1);
+      if (j >= n) visit(j - n);
+      if (j < n * (n - 1)) visit(j + n);
+    }
+    if (size) sizes.push(size);
+  }
+  return sizes;
+}
+
+test('the one-mile Chase opens with four distinct islands sharing the same shrinking area', () => {
+  for (const seed of [42, 90, 491, 800]) {
+    const g = new Engine(seed);
+    g.host = [300, -240];
+    const field = new Islands(rules, seed);
+    g.islands = field;
+    expect(field.count).toBe(0);
+    for (let t = 1; t <= 45; t++) {
+      g.advance(t);
+      if (t === 1 || t === 15 || t === 30 || t === 45) {
+        const sizes = islandSizes(field);
+        if (t <= 15) expect(sizes).toHaveLength(4);
+        expect(sizes.filter((size) => size > field.count / 10).length).toBeGreaterThanOrEqual(3);
+        expect(field.count).toBe(coveredCells(g.fixedOutline));
+        expect(g.permits(g.host)).toBe(true);
+      }
+    }
+  }
+});
+
+test('timed additions follow the opening group and a full restoration starts fresh', () => {
+  const field = new Islands(rules, 57);
+  field.advance(14, 400, origin, clear);
+  expect(islandSizes(field)).toHaveLength(4);
+  field.advance(2, 500, origin, clear);
+  expect(islandSizes(field)).toHaveLength(5);
+  field.restore(0);
+  field.advance(1, 400, origin, clear);
+  expect(islandSizes(field)).toHaveLength(4);
+});
+
 test('creation validates the three island controls', () => {
   expect(validIslands(rules)).toBe(true);
   for (const bad of [

@@ -133,23 +133,42 @@ export class Islands {
     }
     return f;
   }
-  private start(clear: (p: Point) => boolean) {
+  private findCenter(clear: (p: Point) => boolean, quadrant?: number) {
+    const available = (i: number) =>
+      !this.occupied(i) && !this.queued[i] && !this.protected(i) && clear(center(i));
+
+    // Spread the first four centers across the square with room to grow.
+    // Fall back to the usual search if exclusions block a preferred region.
+    if (quadrant !== undefined) {
+      const inset = () => Math.floor(n / 8 + this.random() * (n / 6));
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const x = quadrant & 1 ? n - 1 - inset() : inset();
+        const y = quadrant & 2 ? n - 1 - inset() : inset();
+        const i = y * n + x;
+        if (available(i)) return i;
+      }
+    }
     // An odd stride coprime to 384² visits every cell even in a nearly full game.
     let i = Math.floor(this.random() * cells);
     const stride = 6 * Math.floor((this.random() * cells) / 6) + 1;
     for (let k = 0; k < cells; k++, i = (i + stride) % cells) {
-      if (this.occupied(i) || this.queued[i] || this.protected(i) || !clear(center(i))) continue;
-      const source = {
-        id: this.sources.length,
-        x: i % n,
-        y: Math.floor(i / n),
-        phase: this.random() * 2 * Math.PI,
-        rate: 1 + ((2 * this.random() - 1) * this.rules.variation) / 100,
-      };
-      this.sources.push(source);
-      this.push({ i, source, cost: this.cost });
-      return;
+      if (available(i)) return i;
     }
+    return undefined;
+  }
+  private start(clear: (p: Point) => boolean, quadrant?: number) {
+    const i = this.findCenter(clear, quadrant);
+    if (i === undefined) return false;
+    const source = {
+      id: this.sources.length,
+      x: i % n,
+      y: Math.floor(i / n),
+      phase: this.random() * 2 * Math.PI,
+      rate: 1 + ((2 * this.random() - 1) * this.rules.variation) / 100,
+    };
+    this.sources.push(source);
+    this.push({ i, source, cost: this.cost });
+    return true;
   }
   private spread(f: Front) {
     const x = f.i % n,
@@ -203,7 +222,11 @@ export class Islands {
       const due = seconds === 0 ? 0 : Math.round(amount * clamp((this.next - this.elapsed) / seconds));
       this.grow(due - spent);
       spent = due;
-      this.start(clear);
+      if (this.next === 0) {
+        for (let q = 0; q < 4; q++) {
+          if (!this.start(clear, q)) break;
+        }
+      } else this.start(clear);
       this.next += 60 / this.rules.perMinute;
     }
     this.grow(amount - spent);
@@ -233,6 +256,9 @@ export class Islands {
       const i = this.order[j]!;
       this.spread({ i, source: this.sources[this.owners[i]!]!, cost: 0 });
     }
-    if (!this.count) this.next = this.elapsed;
+    if (!this.count) {
+      this.sources = [];
+      this.next = this.elapsed = 0;
+    }
   }
 }

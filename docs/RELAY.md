@@ -18,7 +18,7 @@ Omit `islands` for the standard inward edge overlay. To host Chase with growing 
 {"type":"create","islands":{"perMinute":4,"variation":10,"protectionFt":250}}
 ```
 
-Use whole numbers for islands per active minute (1–12), relative speed variation in percent (0–90) and the protected radius in feet for the one-mile square (10–1000). The selected rules supply the shrink timing and area. In Hide, only movement with no remaining Move Time outside an open question advances island timing. A miss applies its area penalty immediately without advancing the timed schedule. Islands can start only on clear ground outside the protected circle. When no center is available, skip the start. Existing fronts grow around the circle. Previously protected space can fill gradually when shrinkage resumes. Protection takes precedence if the remaining clear area cannot fit the requested shrinkage.
+The first shrink starts four islands on clear ground, preferably one per quadrant. They share the same area budget. Use whole numbers for additional islands per active minute (1–12), relative speed variation in percent (0–90) and the protected radius in feet for the one-mile square (10–1000). The selected rules supply the shrink timing and area. In Hide, only movement with no remaining Move Time outside an open question advances island timing. A miss applies its area penalty immediately without advancing the timed schedule. Islands can start only on clear ground outside the protected circle. When no center is available, skip the start. Existing fronts grow around the circle. Previously protected space can fill gradually when shrinkage resumes. Protection takes precedence if the remaining clear area cannot fit the requested shrinkage.
 
 Both phones receive `islandMask` in map snapshots. Base64-decode and inflate raw DEFLATE to exactly 18,432 bytes. The 384 × 384 grid starts at the northwest corner, ordered left to right then top to bottom, low bit first. A set bit excludes that cell. A missing field retains the previous mask. An empty string clears it. Apply it immediately as an additional exclusion alongside answer limits and the normal Endgame geometry. With Islands, `points` is empty before Endgame. No player needs the island seeds or protected center to render the map.
 
@@ -57,7 +57,7 @@ After synchronization send exactly type `input`, sessionId, roundId, seq and pay
 | manual | point [east, south] in meters, ended boolean | Own manual dot |
 | speed | speed in mph from 0 through 10 | Host |
 | area | center [latitude, longitude] for a new round while waiting | Host |
-| tune | settings as in the host fixture, distances in meters and durations in seconds | Host |
+| tune | settings as in the host fixture, distances in meters and durations in seconds. Chase defaults to a 30.48 m corridor (15.24–152.4 m) and an initial closing speed of 6.096 m/s | Host |
 | phase | mode (Auto, Chase or Endgame) during play | Host |
 | headStart | minutes (nonnegative whole minutes, safe as integer milliseconds) | Original creator before first start |
 | start, pause, continue, reset | No extra fields | Host |

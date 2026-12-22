@@ -38,7 +38,7 @@ function tuning(s: unknown): s is Settings {
     typeof s.permanentQuestions === "boolean" &&
     typeof s.permanentShrink === "boolean" &&
     typeof s.requireNewGround === "boolean" &&
-    feet(s.corridorWidth, 5, 100) &&
+    feet(s.corridorWidth, 50, 500) &&
     feet(s.sensitivity, 2, 60) &&
     number(s.delay, 0, 5) &&
     feet(s.initialClosing, 2, 200) &&
