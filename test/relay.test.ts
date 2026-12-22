@@ -177,7 +177,7 @@ async function maps(h: Phone, j: Phone) {
   expect(
     Object.keys(b.payload).every((k) =>
       [
-        "hide", "hideResult", "islandMask",
+        "hide", "hideResult", "islandMask", "capturedMs", "recovering",
         "headStartMinutes", "canEditDuration", "tooFar", "waitingCircle", "headStart",
         "score",
         "accepted",
@@ -241,7 +241,7 @@ test("two games isolate roles, accept only input and reject stale data", async (
   j.send("input", frame(sessionId, manual, 2));
   await j.error("wrongRound");
   other.h.send("input", frame(other.sessionId, { action: "pause" }, 3));
-  expect((await maps(other.h, other.j)).status).toBe("paused");
+  await other.h.error("invalidPayload");
 });
 test("hold missing GPS through delays and recover without a phantom crossing", async () => {
   const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
@@ -249,7 +249,7 @@ test("hold missing GPS through delays and recover without a phantom crossing", a
   h.send("input", frame(sessionId, f.hostGPS.payload));
   await maps(h, j);
   j.send("input", frame(sessionId, f.seekerGPS.payload));
-  expect(await maps(h, j)).toEqual(f.hostReady.payload);
+  expect(await maps(h, j)).toEqual({ ...f.hostReady.payload, capturedMs: f.hostGPS.payload.capturedMs });
   h.send("input", frame(sessionId, { action: "start" }, 2));
   await maps(h, j);
   h.send("input", frame(sessionId, f.hostGPS.payload, 3));
@@ -301,29 +301,22 @@ test("a disconnect preserves the other phone's GPS and round clock", async () =>
     capturedMs: f.seekerGPS.payload.capturedMs + 5000 }, 2));
   expect(await maps(h, r)).not.toHaveProperty("seekerHolding");
 });
-test("contact and exterior maps are immediate, pause and reconnection require fresh sources", async () => {
+test("contact and exterior maps are immediate, reconnection keeps the round running", async () => {
   const { h, j, sessionId, seekerToken } = await synced();
   j.send("input", frame(sessionId, { action: "manual", point: [-440, -460], ended: true }, 2));
   expect((await maps(h, j)).phase).toBe("endgame");
   h.send("input", frame(sessionId, { action: "manual", point: [-363, -460], ended: true }, 3));
   expect((await maps(h, j)).points.length).toBe(161);
-  h.send("input", frame(sessionId, { action: "pause" }, 4));
-  await maps(h, j);
+
   j.socket.terminate();
   await h.read("peerStatus");
   const r = await phone();
   r.send("resume", { sessionId, token: seekerToken });
   expect((await r.read("resumed")).nextSeq).toBe(3);
   await h.read("peerStatus");
-  expect(await maps(h, r)).toMatchObject({ hostReady: false, seekerReady: false });
-  h.send("input", frame(sessionId, manual, 5));
-  await maps(h, r);
-  r.send("input", frame(sessionId, manual, 3));
-  expect((await maps(h, r)).status).toBe("paused");
-  h.send("input", frame(sessionId, { action: "continue" }, 6));
   expect((await maps(h, r)).status).toBe("playing");
 });
-test("first loss fixes deadline even if both drop and one returns", async () => {
+test("one connected player keeps a session alive after the other drops", async () => {
   const { h, j, sessionId, seekerToken } = await synced();
   j.socket.terminate();
   await h.read("peerStatus");
@@ -334,9 +327,9 @@ test("first loss fixes deadline even if both drop and one returns", async () => 
   r.send("resume", { sessionId, token: seekerToken });
   expect((await r.read("resumed")).peerConnected).toBe(false);
   expect((await r.read("state")).payload.status).toBe("playing");
-  time += 20000;
-  vi.advanceTimersByTime(500);
-  expect((await r.read("ended")).reason).toBe("timeout");
+  time += 14400001;
+  vi.advanceTimersByTime(50);
+  expect((await r.read("state")).payload.status).toBe("playing");
 });
 
 test("nonce stays local and missed protocol pong terminates dead socket", async () => {
@@ -479,7 +472,7 @@ test("admin shows current game and player details, disconnects clients and ends 
 test("reset cannot make a backgrounded Manual player ready before foreground confirmation", async () => {
   const { h, j, sessionId } = await synced();
   j.send("input", frame(sessionId, { action: "invalid", reason: "background" }, 2));
-  expect(await maps(h, j)).toMatchObject({ status: "paused", seekerReady: false });
+  expect(await maps(h, j)).toMatchObject({ status: "playing", seekerReady: false });
   h.send("input", frame(sessionId, { action: "reset" }, 3));
   expect(await maps(h, j)).toMatchObject({
     status: "waiting",
@@ -498,6 +491,8 @@ test("photo delivery checks credentials, shares only accepted JPEGs and deletes 
   const { h, j, sessionId, token, seekerToken } = await synced();
   j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "feet" }, 2));
   const id = (await maps(h, j)).questions.open.id;
+  h.send("input", frame(sessionId, {action:"receipt",questionId:id,delayMs:0},3));
+  await maps(h,j);
   const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
   const data = await sharp({ create: { width: 8, height: 8, channels: 3, background: "red" } })
     .jpeg()
@@ -524,7 +519,7 @@ test("photo delivery checks credentials, shares only accepted JPEGs and deletes 
   expect(res.status).toBe(200);
   expect((await sharp(Buffer.from(await res.arrayBuffer())).metadata()).exif).toBeUndefined();
   expect(images.size).toBe(1);
-  h.send("input", frame(sessionId, { action: "reset" }, 3));
+  h.send("input", frame(sessionId, { action: "reset" }, 4));
   await maps(h, j);
   expect(images.size).toBe(0);
   expect((await get(seekerToken)).status).toBe(403);
@@ -534,6 +529,8 @@ test("Endgame during a pending upload discards the photo and leaves the next car
   const { h, j, sessionId, token } = await synced();
   j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "selfie" }, 2));
   const id = (await maps(h, j)).questions.open.id;
+  h.send("input", frame(sessionId, {action:"receipt",questionId:id,delayMs:0},3));
+  await maps(h,j);
   const gate = Promise.withResolvers<void>();
   holdUpload = gate.promise;
   const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
@@ -547,7 +544,7 @@ test("Endgame during a pending upload discards the photo and leaves the next car
   });
   try {
     await vi.waitFor(() => expect(images.size).toBe(1));
-    h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 3));
+    h.send("input", frame(sessionId, { action: "manual", point: [368, 420], ended: true }, 4));
     expect((await maps(h, j)).questions.open).toBeUndefined();
     j.send("input", frame(sessionId, { action: "ask", phase: "endgame", card: "selfie" }, 3));
     expect((await maps(h, j)).questions.open.id).not.toBe(id);
@@ -562,6 +559,8 @@ test("failed photo storage leaves the same prompt open for retry and leaving cle
   const { h, j, sessionId, token } = await synced();
   j.send("input", frame(sessionId, { action: "ask", phase: "chase", card: "street" }, 2));
   const id = (await maps(h, j)).questions.open.id;
+  h.send("input", frame(sessionId, {action:"receipt",questionId:id,delayMs:0},3));
+  await maps(h,j);
   const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/" + id);
   const bytes = await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } })
     .jpeg()
@@ -588,7 +587,7 @@ test("failed photo storage leaves the same prompt open for retry and leaving cle
   expect(images.size).toBe(0);
 });
 
-test("moving across North updates the hider preview and submits the final answer to both phones", async () => {
+test("moving the seeker preserves the original North reference and submits the final answer to both phones", async () => {
   const { h, j, sessionId } = await synced();
   j.send(
     "input",
@@ -597,15 +596,14 @@ test("moving across North updates the hider preview and submits the final answer
   const first = await maps(h, j);
   expect(first.preview).toBe(true);
   const questionId = first.questions.open.id;
+  h.send("input",frame(sessionId,{action:"receipt",questionId,delayMs:0},3));
+  await maps(h,j);
   time += 100;
   j.send("input", frame(sessionId, { action: "manual", point: [440, -600], ended: true }, 3));
-  const crossing = (await h.read("state")).payload;
-  expect(crossing.preview).toBe(false);
-  expect(crossing.points).toBeUndefined();
   j.send("ping", { nonce: "crossing" });
   await j.read("pong");
   time += 50;
-  h.send("input", frame(sessionId, { action: "submit", questionId }, 3));
+  h.send("input", frame(sessionId, { action: "submit", questionId }, 4));
   expect((await maps(h, j)).questions.used).toEqual(["direction"]);
   for (const phone of [h, j]) {
     const { answers } = await phone.read("answers");
@@ -615,15 +613,17 @@ test("moving across North updates the hider preview and submits the final answer
         card: "direction",
         direction: "North",
         at: time,
-        yes: false,
+        yes: true,
         permanent: true,
-        center: [440, -600],
+        center: [368, 420],
       },
     ]);
   }
   j.send("input", frame(sessionId, { action: "ask", card: "street", phase: "chase" }, 4));
   const photo = (await maps(h, j)).questions.open;
-  h.send("input", frame(sessionId, { action: "cantAnswer", questionId: photo.id }, 4));
+  h.send("input",frame(sessionId,{action:"receipt",questionId:photo.id,delayMs:0},5));
+  await maps(h,j);
+  h.send("input", frame(sessionId, { action: "cantAnswer", questionId: photo.id }, 6));
   expect((await maps(h, j)).questions.declined).toEqual(photo);
   j.send("input", frame(sessionId, { action: "ask", card: "street", phase: "chase" }, 5));
   const retry = (await maps(h, j)).questions;
@@ -782,11 +782,6 @@ test("names and game ownership survive swaps, active time includes rejected revi
   send(h, "endGame");
   await h.error("invalidPayload");
   time += 2800;
-  send(h, "pause");
-  expect((await maps(h, j)).score.players[0].seconds).toBe(2);
-  time += 5000;
-  send(h, "continue");
-  await maps(h, j);
   send(h, "manual", { point: [368, 420], ended: true });
   await maps(h, j);
   expect((await find(guest.token)).status).toBe(201);
@@ -849,7 +844,7 @@ test("paired head start blocks early Found without interrupting scoring", async 
   });
   expect(response.status).toBe(409);
   time += 5000;
-  h.send("input", frame(sessionId, { action: "pause" }, 4));
+  vi.advanceTimersByTime(50);
   const state = await maps(h, j);
   expect(state.headStart.seconds).toBe(55);
   expect(state.score.players[0].seconds).toBe(5);

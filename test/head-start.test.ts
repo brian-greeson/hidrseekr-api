@@ -43,7 +43,7 @@ test('creator sets whole minutes before first start only, including zero and mul
   expect(set(0)).toBe('unauthorized');
 });
 
-test('independent excursions, exact grace, hold scoring, full pause and return', () => {
+test('independent excursions, exact grace, continuous scoring and return', () => {
   const { game, send, move, start } = setup();
   start();
   move('seeker', 16, 0);
@@ -58,13 +58,13 @@ test('independent excursions, exact grace, hold scoring, full pause and return',
   expect(game.headStart?.state.center).toEqual([0, 0]);
   send('host', { action: 'pause' }, 17000);
   game.tick(27000);
-  expect(game.questions.elapsedMs).toBe(17000);
+  expect(game.questions.elapsedMs).toBe(27000);
   send('host', { action: 'continue' }, 27000);
   move('seeker', 15, 27000);
   expect(game.headStart?.state).toMatchObject({ violation: false, seconds: 290 });
   game.tick(317000);
   expect(game.headStart).toBeUndefined();
-  expect(game.questions.elapsedMs).toBe(307000);
+  expect(game.questions.elapsedMs).toBe(317000);
   expect(game.engine.zone).toBeUndefined();
   expect(game.engine.radius).toBe(full);
   game.tick(318000);
@@ -119,7 +119,7 @@ test('resync sends the fixed start, never the moving hider, and Auto builds no t
   expect(JSON.stringify(states)).not.toContain(JSON.stringify(game.engine.host));
 });
 
-test('full pause freezes grace and restores both pending positions before release', () => {
+test('retired pause actions do not freeze grace or scoring', () => {
   const { game, start, move, send } = setup();
   start();
   move('seeker', 30, 1000);
@@ -127,12 +127,12 @@ test('full pause freezes grace and restores both pending positions before releas
   move('host', 230, 9000);
   send('host', { action: 'continue' }, 10000);
   game.tick(11999);
-  expect(game.headStart?.state.violation).toBe(false);
+  expect(game.headStart?.state.violation).toBe(true);
   game.tick(12000);
   expect(game.headStart?.state.violation).toBe(true);
   expect(game.engine.host).toEqual([230, 0]);
   expect(game.headStart?.state.seconds).toBe(294);
-  expect(game.questions.elapsedMs).toBe(6000);
+  expect(game.questions.elapsedMs).toBe(12000);
 });
 
 test('zero skips the timer and delayed release spends only the remainder in Chase', () => {

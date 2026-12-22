@@ -1,5 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
-import { foot, type Point } from "./geometry.js";
+import { distance, foot, type Point } from "./geometry.js";
 import type { Engine } from "./engine.js";
 
 const fiveMinutesMs = 300_000;
@@ -19,6 +19,18 @@ export class Questions {
   history: Answer[] = [];
   sent = 0;
   private endgame = false;
+  pending = false;
+  askedAt = 0;
+  durationMs = 0;
+  center?: Point;
+  receipt(id: string, delay: number) {
+    if (this.open?.id !== id) return false;
+    if (this.pending) {
+      this.pending = false;
+      this.dueMs = Math.max(this.askedAt, this.elapsedMs - delay) + this.durationMs;
+    }
+    return true;
+  }
 
   sync(g: Engine): void {
     if (this.endgame !== !!g.zone) {
@@ -34,14 +46,16 @@ export class Questions {
       g.miss(++this.misses);
       if (g.zone) return this.sync(g);
     }
-    g.freeMove = !!(!g.zone && this.open);
+    g.freeMove = !!(!g.zone && this.open && !this.pending);
     g.overdue = this.elapsedMs >= this.dueMs;
   }
   private close() {
     delete this.open;
+    this.pending = false;
+    delete this.center;
     this.dueMs = Infinity;
   }
-  ask(card: string, axis?: unknown, minutes = 5) {
+  ask(card: string, axis?: unknown, minutes = 5, center?: Point, pending = false) {
     if (this.open || this.used.has(card) || (this.cooldown.get(card) ?? 0) > this.elapsedMs)
       return false;
     const q: Prompt = { id: randomUUID(), card };
@@ -54,22 +68,27 @@ export class Questions {
     else if (card === "random") q.direction = ["North", "East", "South", "West"][randomInt(4)]!;
     delete this.declined;
     this.open = q;
-    this.dueMs = this.elapsedMs + minutes * 60_000;
+    if (center) this.center = [...center];
+    this.askedAt = this.elapsedMs;
+    this.durationMs = minutes * 60_000;
+    this.pending = pending;
+    this.dueMs = pending ? Infinity : this.elapsedMs + this.durationMs;
     return true;
   }
   isPhoto(id: string) {
-    return this.open?.id === id && photos.includes(this.open.card);
+    return !this.pending && this.open?.id === id && photos.includes(this.open.card);
   }
   preview(g: Engine) {
     const q = this.open;
-    if (q?.radiusM) return g.separation <= q.radiusM;
+    const origin = this.center ?? g.seeker;
+    if (q?.radiusM) return distance(g.host, origin) <= q.radiusM;
     if (q?.card === "direction")
-      return q.direction === "North" ? g.host[1] < g.seeker[1] : g.host[0] > g.seeker[0];
+      return q.direction === "North" ? g.host[1] < origin[1] : g.host[0] > origin[0];
     return undefined;
   }
   answer(g: Engine, id: string, action: "submit" | "cantAnswer" | "photo", now: number) {
     const q = this.open;
-    if (!q || q.id !== id) return false;
+    if (this.pending || !q || q.id !== id) return false;
     if (!g.zone && this.elapsedMs >= this.dueMs) {
       this.sync(g);
       return false;
@@ -81,7 +100,7 @@ export class Questions {
       if (action === "photo") this.cooldown.set(q.card, this.elapsedMs + fiveMinutesMs);
       else {
         answer.yes = this.preview(g)!;
-        answer.center = [...g.seeker];
+        answer.center = [...(this.center ?? g.seeker)];
         answer.permanent = true;
         g.questionLimits.push({ ...q, center: answer.center, yes: answer.yes });
         this.used.add(q.card);
@@ -107,7 +126,12 @@ export class Questions {
       declined: this.declined,
       used: [...this.used],
       cooldown,
-      remaining: this.open ? Math.max(0, Math.ceil((this.dueMs - this.elapsedMs) / 1000)) : 0,
+      ...(this.pending && { pending: true }),
+      remaining: this.pending
+        ? this.durationMs / 1000
+        : this.open
+          ? Math.max(0, Math.ceil((this.dueMs - this.elapsedMs) / 1000))
+          : 0,
     };
   }
 }

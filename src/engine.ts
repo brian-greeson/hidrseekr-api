@@ -52,7 +52,9 @@ export class Detector {
       ? speed === undefined
         ? distance(point, first.point) < 0.6
         : speed < 0.1
-      : speed === undefined ? distance(estimate, this.previous ?? estimate) < 0.6 : speed < 0.35;
+      : speed === undefined
+        ? distance(estimate, this.previous ?? estimate) < 0.6
+        : speed < 0.35;
     this.previous = estimate;
     this.quiet = slow ? this.quiet + 1 : 0;
     if (!this.anchor || (!slow && distance(estimate, this.anchor) > clamp(accuracy * 0.5, 1.5, 8)))
@@ -69,12 +71,17 @@ export class Engine {
   islands?: Islands;
   private islandTarget() {
     if (this.radius >= full) return 0;
-    return coveredCells(this.fixedOutline.length ? this.fixedOutline :
-      boundary(this.host, this.radius, this.limit, this.seed));
+    return coveredCells(
+      this.fixedOutline.length
+        ? this.fixedOutline
+        : boundary(this.host, this.radius, this.limit, this.seed),
+    );
   }
   moveMs = 0;
   freeMove = false;
-  get moving() { return this.traveling; }
+  get moving() {
+    return this.traveling;
+  }
 
   private shrinkTo(radius: number, activeSeconds?: number) {
     const before = this.radius;
@@ -82,8 +89,13 @@ export class Engine {
     if (this.radius >= before) return;
     this.fixedOutline = narrow(this.fixedOutline, this.host, this.radius, this.limit, this.seed);
     if (this.islands) {
-      this.islands.advance(activeSeconds ?? 0, this.islandTarget(), this.host,
-        p => this.questionClear(p, p), activeSeconds === undefined);
+      this.islands.advance(
+        activeSeconds ?? 0,
+        this.islandTarget(),
+        this.host,
+        (p) => this.questionClear(p, p),
+        activeSeconds === undefined,
+      );
     }
   }
 
@@ -91,11 +103,14 @@ export class Engine {
     const trigger = this.settings.trigger;
     const slope = (initial - final) / (full - trigger);
     const speed = final + slope * (this.radius - trigger);
-    const change = slope === 0 ? speed * elapsed : -speed * Math.expm1(-slope * elapsed) / slope;
+    const change = slope === 0 ? speed * elapsed : (-speed * Math.expm1(-slope * elapsed)) / slope;
     const radius = this.radius - change;
-    const active = radius <= trigger && this.radius > trigger
-      ? (slope === 0 ? (this.radius - trigger) / speed : Math.log(speed / final) / slope)
-      : elapsed;
+    const active =
+      radius <= trigger && this.radius > trigger
+        ? slope === 0
+          ? (this.radius - trigger) / speed
+          : Math.log(speed / final) / slope
+        : elapsed;
     this.shrinkTo(radius, active);
   }
 
@@ -107,6 +122,41 @@ export class Engine {
   fixedOutline: Point[] = [];
   questionLimits: { center: Point; yes: boolean; radiusM?: number; direction?: string }[] = [];
   blocked = false;
+  returning = false;
+  allowed(p: Point, eps = 0) {
+    if (Math.max(Math.abs(p[0]), Math.abs(p[1])) > half + eps) return false;
+    if (this.zone && distance(p, this.zone) > this.limit + eps) return false;
+    if (this.islands) {
+      const islands = this.islands;
+      if (
+        !islands.permits(p, p) &&
+        (!eps ||
+          ![-eps, eps].some((x) =>
+            [-eps, eps].some((y) => {
+              const test = add(p, [x, y]);
+              return islands.permits(test, test);
+            }),
+          ))
+      )
+        return false;
+    } else if (!insideOutline(this.fixedOutline, p)) return false;
+    if (!eps) return this.questionClear(p, p);
+    return this.questionLimits.every((q) => {
+      const delta = q.radiusM
+        ? q.radiusM - distance(q.center, p)
+        : q.direction === "North"
+          ? q.center[1] - p[1]
+          : p[0] - q.center[0];
+      return q.yes ? delta >= -eps : delta <= eps;
+    });
+  }
+  spend(ms: number) {
+    if (this.zone || ms <= 0) return;
+    const paid = Math.min(this.moveMs, ms);
+    this.moveMs -= paid;
+    const seconds = (ms - paid) / 1000;
+    if (seconds > 1e-10) this.closeArea(seconds, this.hide.initial * foot, this.hide.final * foot);
+  }
   permits(p: Point) {
     if (this.islands) {
       if (!this.islands.permits(this.host, p)) return false;
@@ -182,6 +232,9 @@ export class Engine {
     this.pending = this.idle = 0;
     this.traveling = false;
   }
+  resumeMovement() {
+    this.traveling = true;
+  }
   stop() {
     if (this.traveling) this.restart();
   }
@@ -190,9 +243,12 @@ export class Engine {
     const next: Point = [...this.host];
     for (const i of [0, 1] as const) {
       const x = this.host[i] + this.direction[i] * mph * 0.44704 * seconds;
-      if (Math.abs(x) <= half) { next[i] = x; continue; }
+      if (Math.abs(x) <= half) {
+        next[i] = x;
+        continue;
+      }
       const span = 4 * half;
-      const offset = ((x + half) % span + span) % span;
+      const offset = (((x + half) % span) + span) % span;
       next[i] = half - Math.abs(offset - 2 * half);
       if (offset > 2 * half) this.direction[i] *= -1;
     }
@@ -221,15 +277,11 @@ export class Engine {
     }
   }
   private integrate(dt: number) {
-    if (this.outside) return;
+    if (this.outside || this.returning) return;
     const s = this.settings;
     if (!this.zone) {
       if (!this.traveling || this.freeMove) return;
-      const paid = Math.min(this.moveMs, dt * 1000);
-      this.moveMs -= paid;
-      const elapsed = dt - paid / 1000;
-      if (elapsed <= 1e-10) return;
-      this.closeArea(elapsed, this.hide.initial * foot, this.hide.final * foot);
+      this.spend(dt * 1000);
       return;
     }
     if (this.overdue) {
@@ -245,7 +297,7 @@ export class Engine {
       );
     }
   }
-  move(host: boolean, p: Point, jump = false) {
+  move(host: boolean, p: Point, jump = false, checkContact = true) {
     if (host) {
       this.blocked = !this.permits(p);
       if (this.blocked) {
@@ -259,7 +311,7 @@ export class Engine {
       delta = sub(other, old),
       d = length(step);
     // Lock the fixed zone at first contact even when the hider crosses in one update.
-    if (host && !jump && !this.zone && d > 0) {
+    if (checkContact && host && !jump && !this.zone && d > 0) {
       const dir = mul(step, 1 / d);
       const contact = dot(delta, dir) - Math.sqrt(this.limit ** 2 - cross(delta, dir) ** 2);
       if (contact >= 0 && contact <= d) {
@@ -270,7 +322,8 @@ export class Engine {
     if (host) this.moveHost(old, p, jump);
     else this.seeker = p;
     const fraction = jump ? 1 : clamp(dot(delta, step) / Math.max(1e-12, dot(step, step)));
-    if (distance(add(old, mul(step, fraction)), other) <= this.settings.trigger) this.enter();
+    if (checkContact && distance(add(old, mul(step, fraction)), other) <= this.settings.trigger)
+      this.enter();
   }
   private moveHost(old: Point, p: Point, jump: boolean) {
     const wasOutside = this.outside;

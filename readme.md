@@ -1,6 +1,6 @@
 # HidrSeekr API
 
-This TypeScript and Express service provides health checks and a two-phone game server at `/relay`. Live play requires no account or database. The admin dashboard can connect to PostgreSQL for completed game history.
+This TypeScript and Express service provides health checks and a two-phone game server at `/relay`. Players pair without accounts. The relay runs games in memory, saves restart checkpoints to Valkey and writes completed history to PostgreSQL.
 
 Use Node 25.9.0 from `.nvmrc`. Run `npm ci` and `npm run dev`. The default port is 3000. Optionally set `PORT` in the environment or copy `.env.example` to `.env` for development.
 
@@ -14,7 +14,15 @@ Deploy the API repository as a web service using the [Node.js buildpack](https:/
 
 Set the HTTP port and `PORT` to the same value, for example `8080`. Set the HTTP health check path to `/up`. Verify the public HTTPS endpoint returns `{"ok":true}` after deployment.
 
-Use one instance and one process for the in-memory game engine. A restart or redeploy will end active test sessions.
+Use one instance and one process for the in-memory game engine. Both phones and the relay need the recovery update together.
+
+### Recovery storage
+
+Use `VALKEY_URL=redis://127.0.0.1:6379` locally. On DigitalOcean, bind the API runtime variable `VALKEY_URL` to `${app-valkey-sfo.DATABASE_URL}` using [App Platform database variables](https://docs.digitalocean.com/products/app-platform/how-to/use-environment-variables/). Keep the existing `DATABASE_URL` for PostgreSQL. Never copy a production credential to a phone or a committed file. Use a private, persistent Valkey instance with no eviction and enough memory for active games and pending archives. Run one writer per store. The current format uses Node V8 serialization, version 1.
+
+When configured, the relay loads saved games before listening. A failed initial read stops startup. A missing URL enables memory-only operation without restart protection. During play routine snapshots run asynchronously once a second. Critical changes wait for storage before confirmation. The server retries failed writes. A single Valkey node cannot protect against losing the node itself.
+
+Completed games remain pending in Valkey until PostgreSQL confirms the entire archive. A retry checks an existing game and its player and round rows before cleanup. Missing PostgreSQL configuration leaves completed games awaiting archive. Check logs for failed writes and monitor Valkey memory. Run `TEST_VALKEY_URL=redis://127.0.0.1:6379 npm test` to include restart and archive retry tests with a unique key prefix.
 
 The [two-phone field test](../TWO_PHONE_TEST_PLAN.md) covers paired play. See the [game protocol and Swift fixtures](docs/RELAY.md). Run `npm run smoke` for the local two-client check.
 
@@ -28,7 +36,7 @@ Start from the repository root with `npm run dev` or `npm run build` then `npm s
 - `ADMIN_PASSWORD` enables sign-in. Set a strong, unique password before public use. An unset password disables access to admin data and actions. A server restart signs everyone out. Sessions last one hour.
 - `DATABASE_URL` is an optional PostgreSQL connection string. Use the database connection details for that environment. A developer's localhost database is separate from the deployed app. The migration job needs schema creation permission. The running API needs read and insert access to games, game_players and rounds, plus read access to user_profiles.
 
-Overview counts pairings since startup. Games includes waiting hosts. Open a game for its live overlay, both accepted positions, accuracy, source, sample age, separation, trigger radius and pause state. Disconnecting a paired client allows it to resume within 60 seconds. Ending a game removes both roles.
+Overview counts pairings since startup. Games includes waiting hosts. Open a game for its live overlay, both accepted positions, accuracy, source, sample age, separation, trigger radius and connection state. A paired game times out only after both phones have been offline for more than four continuous hours. Ending a game removes both roles.
 
 ### Database migrations
 
@@ -71,5 +79,4 @@ Without these settings, phones use local notifications when they receive game up
 To check delivery, pair two signed phones, allow notifications and background location,
 and start GPS play. Lock the hider's phone, ask a question, then unlock and answer
 while the seeker's phone is locked. Check for a single sound per event and no repeats
-on unlock. Manual play pauses in the background. A disconnected game pauses until both
-phones reconnect.
+on unlock. A disconnected game continues. Each phone can resume independently.

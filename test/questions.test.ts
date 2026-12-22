@@ -18,7 +18,7 @@ function round() {
   return { game, send, q: game.questions, g: game.engine };
 }
 
-test("one shared direction use, private live preview and immutable answer-time reference", () => {
+test("one shared direction use, private live preview and immutable ask-time reference", () => {
   const { game, send, q, g } = round();
   const ask = { action: "ask", card: "direction", axis: "North", phase: "chase" };
   expect(send("host", ask)).toBeTruthy();
@@ -30,12 +30,12 @@ test("one shared direction use, private live preview and immutable answer-time r
   });
   const answer = { action: "submit", questionId: q.open!.id };
   send("seeker", { action: "manual", point: [500, -600], ended: true });
-  expect(q.preview(g)).toBe(false);
+  expect(q.preview(g)).toBe(true);
   expect(send("host", answer)).toBeUndefined();
   expect(send("host", answer)).toBeTruthy();
   expect(send("seeker", { ...ask, axis: "East" })).toBeTruthy();
   send("seeker", { action: "manual", point: [500, 200], ended: true });
-  expect(q.history[0]).toMatchObject({ yes: false, center: [500, -600] });
+  expect(q.history[0]).toMatchObject({ yes: true, center: [368, 420] });
 });
 
 test("distance uses inclusive thresholds and fresh Endgame deck", () => {
@@ -62,16 +62,16 @@ test("distance uses inclusive thresholds and fresh Endgame deck", () => {
   expect(q.history).toHaveLength(4);
 });
 
-test("pause freezes deadline, expiry counts a miss, contact cancels and starts clear", () => {
+test("disconnect keeps deadline, expiry counts a miss, contact cancels and starts clear", () => {
   const { game, send, q, g } = round();
   q.ask("short");
   const old = q.open!.id;
-  send("host", { action: "pause" }, 1000);
-  send("host", { action: "continue" }, 61000);
-  expect(q.state().remaining).toBe(299);
-  game.tick(359000);
+  game.interrupt("host");
+  game.tick(61000);
+  expect(q.state().remaining).toBe(239);
+  game.tick(299999);
   expect(g.overdue).toBe(false);
-  game.tick(360000);
+  game.tick(300000);
   expect(q.misses).toBe(1);
   expect(q.open).toBeUndefined();
   const before = g.radius;
@@ -111,19 +111,19 @@ test("photo cooldowns are independent, can't answer releases immediately", () =>
   expect(q.ask("random")).toBe(true);
 });
 
-test("five-minute deadline and photo cooldown expire exactly across short ticks and pauses", () => {
+test("five-minute deadline and photo cooldown expire exactly across short ticks and outages", () => {
   const { game, send, q, g } = round();
   q.ask("street");
   q.answer(g, q.open!.id, "photo", 0);
   q.ask("short");
   for (let t = 100; t <= 100_000; t += 100) game.tick(t);
-  expect(send("host", { action: "pause" }, 100_000)).toBeUndefined();
+  game.interrupt("host");
   game.tick(160_000);
-  expect(q.state()).toMatchObject({ remaining: 200, cooldown: { street: 200 } });
-  expect(send("host", { action: "continue" }, 160_000)).toBeUndefined();
-  for (let t = 160_100; t < 360_000; t += 100) game.tick(t);
+  expect(q.state()).toMatchObject({ remaining: 140, cooldown: { street: 140 } });
+
+  for (let t = 160_100; t < 300_000; t += 100) game.tick(t);
   expect(q.state()).toMatchObject({ remaining: 1, cooldown: { street: 1 } });
-  game.tick(360_000);
+  game.tick(300_000);
   expect(q.state().remaining).toBe(0);
   expect(q.state().cooldown).toEqual({});
   expect(q.misses).toBe(1);
@@ -144,7 +144,7 @@ test("a distance preview flips immediately without delaying the next public map 
   }
   send("seeker", { action: "ask", phase: "chase", card: "short" });
   expect(publish(0)).toEqual(["host:false", "seeker:undefined"]);
-  send("seeker", { action: "manual", point: [-200, -460], ended: true }, 100);
+  send("host", { action: "manual", point: [140, 420], ended: true }, 100);
   expect(publish(100)).toEqual(["host:true"]);
   send("seeker", { action: "manual", point: [-150, -460], ended: true }, 150);
   expect(publish(150)).toEqual([]);

@@ -2,6 +2,7 @@ import { applePush, type Device } from "./alerts.js";
 import { photoRouter, spaces } from "./photos.js";
 import { randomUUID } from "node:crypto";
 import { adminRouter } from "./admin.js";
+import type { Recovery } from "./recovery.js";
 import { History } from "./history.js";
 import { createServer } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
@@ -55,14 +56,28 @@ export function createRelayServer(
   now = () => performance.timeOrigin + performance.now(),
   store = spaces(),
   push = applePush(),
+  recovery?: Recovery,
 ) {
   const clients = new Map<string, Client>();
   const history = new History(process.env.DATABASE_URL);
-  const sessions = new Sessions(now, (game) => history.save(game), store, push);
+  const sessions = new Sessions(now, (game) => history.save(game), store, push, recovery);
+  let ready = !recovery;
+  const restored = sessions
+    .restore()
+    .then(() => {
+      ready = true;
+    })
+    .catch((error) => {
+      sessions.close();
+      throw error;
+    });
   const server = createServer(
     createApp(adminRouter(sessions, clients, history, now), photoRouter(sessions, now)),
   );
-  server.once("close", () => void history.close());
+  server.once("close", () => {
+    sessions.close();
+    void history.close();
+  });
   const ws = new WebSocketServer({
     noServer: true,
     maxPayload: 32768,
@@ -72,6 +87,7 @@ export function createRelayServer(
 
   const beats = new Map<WebSocket, { due: number; waiting: boolean }>();
   const timer = setInterval(() => {
+    if (!ready) return;
     const t = now();
     sessions.expire(t);
     sessions.tick(t);
@@ -87,7 +103,7 @@ export function createRelayServer(
   }, 50).unref();
   server.once("close", () => clearInterval(timer));
   server.on("upgrade", (req, socket, head) => {
-    if (req.url !== "/relay" || ws.clients.size >= 128) {
+    if (!ready || req.url !== "/relay" || ws.clients.size >= 128) {
       const status = req.url === "/relay" ? "503 Service Unavailable" : "404 Not Found";
       socket.end("HTTP/1.1 " + status + "\r\nConnection: close\r\n\r\n");
       return;
@@ -126,5 +142,5 @@ export function createRelayServer(
       });
     });
   });
-  return server;
+  return Object.assign(server, { restored });
 }

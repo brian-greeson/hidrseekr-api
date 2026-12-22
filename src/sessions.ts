@@ -1,3 +1,4 @@
+import { Recovery, absenceMs, snapshot } from "./recovery.js";
 import { Islands, validIslands } from "./islands.js";
 import { validHide, type HideRules } from "./hide.js";
 import { GameEvents, type Push } from "./alerts.js";
@@ -39,13 +40,99 @@ export class Session {
 
   deadline?: number;
 
+  revision = 0;
+  private savedAt = -Infinity;
+  private saving = false;
+  private pending?: { bytes: Buffer; revision: number; captured: number[] };
+  private waiting: (() => void)[] = [];
+  private critical = "";
+  private deferred = false;
+  private forcePending = false;
+  time = Date.now;
+  ended = false;
+  recoveryStore?: Recovery;
+
+  // A routine write doesn't block map frames. A critical write holds publication
+  // until this revision (or a later complete snapshot) has been committed.
+  private barrier = 0;
+  afterSave(fn: () => void) {
+    if (!this.barrier) fn();
+    else this.waiting.push(fn);
+  }
+  checkpoint(now: number, critical = true, archive?: Summary) {
+    if (!this.recoveryStore || !this.paired || this.ended) return;
+    if (!critical && now - this.savedAt < 1000) return;
+    this.savedAt = now;
+    const revision = ++this.revision;
+    if (critical) this.barrier = revision;
+    this.pending = {
+      revision,
+      bytes: snapshot(this, now, archive),
+      captured: [this.game.players.host.captured, this.game.players.seeker.captured],
+    };
+    if (!this.saving) void this.flush();
+  }
+  private async flush() {
+    const store = this.recoveryStore!;
+    this.saving = true;
+    while (this.pending && this.recoveryStore) {
+      const item = this.pending;
+      try {
+        await store.write(this.id, item.revision, item.bytes);
+      } catch {
+        console.error("Game checkpoint pending retry");
+        await new Promise((resolve) => setTimeout(resolve, 1000).unref());
+        continue;
+      }
+      if (this.pending === item) delete this.pending;
+      if (item.revision >= this.barrier) {
+        this.barrier = 0;
+        for (const fn of this.waiting.splice(0)) fn();
+      }
+      if (!this.ended && !this.barrier && this.revision === item.revision) {
+        for (const [i, client] of [this.host, this.seeker].entries()) {
+          const captured = item.captured[i];
+          if (Number.isFinite(captured))
+            client?.send({ type: "saved", sessionId: this.id, capturedMs: captured });
+        }
+      }
+    }
+    this.saving = false;
+  }
   private events = new GameEvents();
 
   publish(now: number, force = false) {
     if (!this.paired) return;
     this.game.tick(now);
-    if (this.host?.open && this.seeker?.open) delete this.deadline;
-    else if (this.game.status !== "playing" && !force) return;
+    const g = this.game;
+    const key = JSON.stringify([
+      g.roundId,
+      g.status,
+      g.engine.phase,
+      g.returnUntil,
+      g.questions.open?.id,
+      g.questions.pending,
+      g.questions.history.length,
+      g.find,
+      g.headStart !== undefined,
+    ]);
+    if (key !== this.critical) {
+      this.critical = key;
+      this.checkpoint(now);
+    } else if (this.host || this.seeker) this.checkpoint(now, false);
+    if (this.barrier) {
+      this.forcePending ||= force;
+      if (!this.deferred) {
+        this.deferred = true;
+        this.afterSave(() => {
+          const full = this.forcePending;
+          this.forcePending = this.deferred = false;
+          if (!this.ended) this.publish(this.time(), full);
+        });
+      }
+      return;
+    }
+    if ((!this.host?.open || !this.seeker?.open) && g.status !== "playing" && !force) return;
     const body = this.events.change(this.game, force);
     const roundId = this.game.roundId;
     this.game.publish(
@@ -85,17 +172,63 @@ export class Sessions {
   private total = 0;
   constructor(
     private now = Date.now,
-    private archive?: (game: Summary) => void,
+    private archive?: (game: Summary) => Promise<boolean> | void,
     readonly store?: PhotoStore,
     private push?: Push,
+    private recovery?: Recovery,
   ) {}
+  private closed = false;
+  close() {
+    this.closed = true;
+    for (const s of this.sessions.values()) delete s.recoveryStore;
+    this.recovery?.close();
+  }
+  async restore() {
+    if (!this.recovery) return;
+    for (const row of await this.recovery.load()) {
+      const { version, at, archive, ...fields } = row;
+      const s = Object.assign(
+        new Session(undefined, "", at, row.game.engine.hide, this.push),
+        fields,
+      );
+      s.time = this.now;
+      s.paired = true;
+      s.recoveryStore = this.recovery;
+      if (archive) {
+        void this.commit(s, archive);
+        continue;
+      }
+      s.deadline ??= at + absenceMs;
+      if (s.game.find?.status !== "pending") s.game.scoring.release();
+      s.game.interrupt("host");
+      s.game.interrupt("seeker");
+      this.sessions.set(s.id, s);
+    }
+    this.expire(this.now());
+  }
+  private async commit(s: Session, summary: Summary) {
+    while (!this.closed) {
+      try {
+        const saved = await this.archive?.(summary);
+        if (!this.recovery || saved === true) {
+          this.clearPhotos(s);
+          await this.recovery?.remove(s.id);
+          return;
+        }
+      } catch {
+        console.error("Archive pending retry");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5000).unref());
+    }
+  }
 
   photoSession(id: string) {
     const s = this.sessions.get(id);
     return s?.paired ? s : undefined;
   }
   private clearPhotos(s: Session) {
-    if (this.store) for (const key of s.photos.values()) void discard(this.store, key);
+    if (this.store)
+      for (const key of s.photos.values()) s.afterSave(() => void discard(this.store!, key));
     s.photos.clear();
   }
   overview() {
@@ -107,11 +240,7 @@ export class Sessions {
         created: s.expires - inviteLifetimeMs,
         round: s.game.roundId,
         phase: s.game.engine.phase,
-        status: !s.paired
-          ? "pairing"
-          : s.deadline
-            ? "reconnecting"
-            : s.game.status,
+        status: !s.paired ? "pairing" : !s.host || !s.seeker ? "reconnecting" : s.game.status,
         host: s.host?.id,
         seeker: s.seeker?.id,
         messages: s.hostMessages + s.seekerMessages,
@@ -138,9 +267,9 @@ export class Sessions {
 
   private end(s: Session, reason: string, byAdmin = false) {
     if (s.started !== undefined) {
-      const ended = this.now();
+      const ended = reason === "timeout" && s.deadline !== undefined ? s.deadline : this.now();
       s.game.tick(ended);
-      this.archive?.({
+      const summary: Summary = {
         id: s.id,
         started: s.started,
         ended,
@@ -148,21 +277,25 @@ export class Sessions {
         reason: byAdmin ? "admin" : reason,
         hostMessages: s.hostMessages,
         seekerMessages: s.seekerMessages,
-      });
-    }
-    this.clearPhotos(s);
+      };
+      s.checkpoint(ended, true, summary);
+      s.ended = true;
+      s.afterSave(() => void this.commit(s, summary));
+    } else this.clearPhotos(s);
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);
     for (const c of [s.host, s.seeker]) {
       if (!c) continue;
       delete c.session;
       const me = s.game.scoring.player(c === s.host ? "host" : "seeker");
-      c.send({
-        type: "ended",
-        reason,
-        ...(reason === "finished" && { score: { ...s.game.board, me } }),
+      s.afterSave(() => {
+        c.send({
+          type: "ended",
+          reason,
+          ...(reason === "finished" && { score: { ...s.game.board, me } }),
+        });
+        c.socket.close(1000);
       });
-      c.socket.close(1000);
     }
   }
 
@@ -171,12 +304,15 @@ export class Sessions {
     if (!s) return;
     if (!s.paired) return this.end(s, "left");
     delete c.session;
+    s.game.tick(now);
     s.game.interrupt(s.host === c ? "host" : "seeker");
     if (s.host === c) s.host = undefined;
     else delete s.seeker;
-    s.deadline ??= now + 60000;
+    if (!s.host && !s.seeker) s.deadline ??= now + absenceMs;
+    s.checkpoint(now);
 
-    (s.host ?? s.seeker)?.send({ type: "peerStatus", connected: false });
+    const peer = s.host ?? s.seeker;
+    s.afterSave(() => peer?.send({ type: "peerStatus", connected: false }));
   }
 
   tick(now: number) {
@@ -185,7 +321,7 @@ export class Sessions {
 
   expire(now: number) {
     for (const s of this.sessions.values()) {
-      if (s.deadline !== undefined && now >= s.deadline) this.end(s, "timeout");
+      if (s.deadline !== undefined && now > s.deadline) this.end(s, "timeout");
       else if (!s.paired && now >= s.expires) this.end(s, "codeExpired");
     }
     for (const [ip, times] of this.attempts) {
@@ -197,7 +333,10 @@ export class Sessions {
     this.expire(now);
     if (!c.open) return;
     const s = c.session;
-    if ((m.type === "create" || m.type === "join" || m.type === "resume") && m.protocolVersion !== 2)
+    if (
+      (m.type === "create" || m.type === "join" || m.type === "resume") &&
+      m.protocolVersion !== 2
+    )
       return c.error("updateRequired");
     switch (m.type) {
       case "alerts":
@@ -241,24 +380,32 @@ export class Sessions {
         if (target[role]) return c.error("roleOccupied");
         const peer = role === "host" ? target.seeker : target.host;
         target[role] = c;
+        delete target.deadline;
+        target.checkpoint(now);
         c.session = target;
-        c.send({
-          type: "resumed",
-          ...(this.push && { supportsAlerts: true }),
-          role,
-          sessionId: target.id,
-          roundId: target.game.roundId,
-          nextSeq: target.game.next[role],
-          peerConnected: peer?.open ?? false,
-        });
-        peer?.send({ type: "peerStatus", connected: true });
+        target.afterSave(() =>
+          c.send({
+            type: "resumed",
+            ...(this.push && { supportsAlerts: true }),
+            role,
+            sessionId: target.id,
+            roundId: target.game.roundId,
+            nextSeq: target.game.next[role],
+            peerConnected: peer?.open ?? false,
+          }),
+        );
+        target.afterSave(() => peer?.send({ type: "peerStatus", connected: true }));
         return target.publish(now, true);
       }
       case "create": {
         const name = playerName(m, 1);
         const keys = ["name", "hide", "islands"].filter((key) => key in m);
-        if (!name || !fields(m, "protocolVersion", ...keys) || !validHide(m.hide) ||
-            ("islands" in m && !validIslands(m.islands)))
+        if (
+          !name ||
+          !fields(m, "protocolVersion", ...keys) ||
+          !validHide(m.hide) ||
+          ("islands" in m && !validIslands(m.islands))
+        )
           return c.error("invalidMessage");
         if (s) return c.error("busy");
         if (this.sessions.size >= 128) return c.error("capacity");
@@ -267,6 +414,10 @@ export class Sessions {
           code = randomInt(1000000).toString().padStart(6, "0");
         } while (this.codes.has(code));
         const session = new Session(c, code, now + inviteLifetimeMs, m.hide, this.push);
+        session.time = this.now;
+        if (this.recovery) session.recoveryStore = this.recovery;
+        session.game.requireReceipt = true;
+        session.game.durable = !!this.recovery;
         session.game.scoring.names[1] = name;
         if (validIslands(m.islands))
           session.game.engine.islands = new Islands(m.islands, session.game.engine.seed);
@@ -305,15 +456,35 @@ export class Sessions {
           roundId: 1,
           nextSeq: 1,
         };
-        target.host.send({ ...pair, role: "host" });
-        c.send({ ...pair, role: "seeker", token: target.tokens.seeker });
+        const host = target.host;
+        target.checkpoint(now);
+        target.afterSave(() => {
+          host.send({ ...pair, role: "host" });
+          c.send({ ...pair, role: "seeker", token: target.tokens.seeker });
+        });
         return target.publish(now, true);
       }
       case "input": {
         if (!s?.paired) return c.error("unauthorized");
         if (m.sessionId !== s.id) return c.error("wrongSession");
-        if ((!s.host?.open || !s.seeker?.open) &&
-            !(record(m.payload) && (m.payload.action === "gps" || m.payload.action === "invalid")))
+        if (
+          (!s.host?.open || !s.seeker?.open) &&
+          !(
+            record(m.payload) &&
+            [
+              "gps",
+              "invalid",
+              "track",
+              "receipt",
+              "ask",
+              "submit",
+              "cantAnswer",
+              "confirmFind",
+              "rejectFind",
+              "endGame",
+            ].includes(String(m.payload.action))
+          )
+        )
           return c.error("peerOffline");
         const role = c === s.host ? "host" : "seeker";
         const round = s.game.roundId;
@@ -323,18 +494,23 @@ export class Sessions {
         if (player === 1) s.hostMessages++;
         else s.seekerMessages++;
         if (record(m.payload) && m.payload.action === "endGame") return this.end(s, "finished");
-        if (round !== s.game.roundId) this.clearPhotos(s);
+        const oldPhotos = round !== s.game.roundId ? [...s.photos.values()] : [];
+        if (oldPhotos.length) s.photos.clear();
         if (s.host && s.seeker && record(m.payload) && m.payload.action === "nextRound") {
           [s.host, s.seeker] = [s.seeker, s.host];
           [s.tokens.host, s.tokens.seeker] = [s.tokens.seeker, s.tokens.host];
         }
+        if (record(m.payload) && !["manual", "gps", "invalid"].includes(String(m.payload.action)))
+          s.checkpoint(now);
+        if (this.store)
+          for (const key of oldPhotos) s.afterSave(() => void discard(this.store!, key));
         const find = s.game.find;
         if (find && find.status !== "pending") {
           const key = s.photos.get(find.id);
-          if (key && this.store) void discard(this.store, key);
+          if (key && this.store) s.afterSave(() => void discard(this.store!, key));
           s.photos.delete(find.id);
         }
-        return s.publish(now);
+        return s.publish(now, record(m.payload) && m.payload.action === "track");
       }
       default:
         return c.error("unknownType");

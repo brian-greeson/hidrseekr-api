@@ -32,8 +32,7 @@ export class GameEvents {
       return next.phase === "endgame" ? "Endgame started." : "Chase started.";
     if (next.status !== old.status) {
       if (next.status === "playing")
-        return old.status === "paused" ? "Game resumed." : "Round started.";
-      if (next.status === "paused") return "Game paused.";
+        return "Round started.";
     }
     if (next.find !== old.find) {
       if (next.find === "pending") return "Found photo ready for review.";

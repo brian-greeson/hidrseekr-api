@@ -129,6 +129,8 @@ try {
   for (let i = 0; i < 50 && !(await db()).counts.games; i++)
     await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
+  assert.equal(await history.save(game), true, "an archive retry after commit must succeed");
+  assert.deepEqual((await db()).counts, { games: 1, players: 2, rounds: 3 });
   const players = async () => (await (await call("database?table=players")).json()).rows;
   assert.deepEqual(
     (await players()).map((p) => [p.player_name, Number(p.hiding_ms), p.messages]),

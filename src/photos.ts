@@ -155,8 +155,9 @@ export function photoRouter(sessions: Sessions, now: () => number) {
       const photoId = isFind ? randomUUID() : id;
       if (isFind) s.game.find = { id: photoId, status: "pending" };
       s.photos.set(photoId, key);
+      s.checkpoint(time);
       s.publish(time);
-      res.sendStatus(201);
+      s.afterSave(()=>res.sendStatus(201));
     } catch {
       void discard(store, key);
       res.sendStatus(503);

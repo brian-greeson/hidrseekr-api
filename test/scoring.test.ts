@@ -66,7 +66,7 @@ test("history preserves receipt time, fractional carry and an interrupted round"
   expect(score.board(1000.5).players.map((p) => p.seconds)).toEqual([3, 2]);
 });
 
-test("history excludes pauses and unstarted turns", () => {
+test("history counts continuous play and excludes unstarted turns", () => {
   const game = new Game(gameRules);
   const input = (action: string, now: number, extra = {}) =>
     expect(
@@ -90,14 +90,13 @@ test("history excludes pauses and unstarted turns", () => {
   game.engine.seeker = [2000, 0];
   input("headStart", 100, { minutes: 0 });
   input("start", 100);
-  input("pause", 1100);
-  input("continue", 6100);
+  game.interrupt("seeker");
   game.tick(7100);
   game.scoring.freeze(game.questions.elapsedMs, 7100);
   game.find = { id: "f", status: "pending" };
   input("confirmFind", 8100, { findId: "f" });
   input("nextRound", 8200);
   expect(game.scoring.history(game.questions.elapsedMs, 8500).rounds).toEqual([
-    { number: 1, hider: 1, started: 100, ended: 7100, hidingMs: 2000, outcome: "completed" },
+    { number: 1, hider: 1, started: 100, ended: 7100, hidingMs: 7000, outcome: "completed" },
   ]);
 });

@@ -75,6 +75,17 @@ export class Islands {
     return !!(this.bits[i >> 3]! & (1 << (i & 7)));
   }
 
+  // Emit only boundaries between excluded cells and playable cells.
+  edges(visit:(a:Point,b:Point)=>void) {
+    for(let i=0;i<cells;i++){
+      if(!this.occupied(i))continue;
+      const col=i%n,row=Math.floor(i/n),x=col*step-half,y=row*step-half;
+      if(col && !this.occupied(i-1))visit([x,y],[x,y+step]);
+      if(col<n-1&&!this.occupied(i+1))visit([x+step,y],[x+step,y+step]);
+      if(row&&!this.occupied(i-n))visit([x,y],[x+step,y]);
+      if(row<n-1&&!this.occupied(i+n))visit([x,y+step],[x+step,y+step]);
+    }
+  }
   // Traverse every intersected cell so a long drag cannot skip a thin island.
   permits(a: Point, b: Point) {
     const x = grid(a[0]),

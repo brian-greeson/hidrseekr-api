@@ -5,10 +5,18 @@ Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simu
 ## Pairing and continuity
 
 - Host sends `create`. Save the `created` response's sessionId, private token and six-character code (including leading zeros). Codes expire after 10 minutes.
-- Seeker sends `join` with the code from a link or manual entry. The first valid join immediately consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone keeps its own token in memory.
+- Seeker sends `join` with the code from a link or manual entry. The first valid join immediately consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone saves its own credential in Keychain.
 - Either phone may send `ping` with a nonce of up to 64 characters. Only the sender gets `pong`. Protocol pings check connection health and estimate transit. Neither heartbeat refreshes location.
-- Loss sends `peerStatus` with connected false. Active play continues during reconnects. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
-- Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
+- Loss sends `peerStatus` with connected false. Active play continues during reconnects. After more than four continuous hours with both phones absent, end the session. Either authenticated return clears the deadline. Reopen automatically and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
+- Either player may send `leave`. Clear credentials and local tracks on explicit leave, `ended` or `invalidResume`. Retry after a restart with the saved session. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
+
+### Offline movement and restart recovery
+
+The relay sends `recovering` to a returning GPS phone with its last accepted `capturedMs` when known. Upload only newer samples. Each `track` input carries up to 96 time-ordered samples with coordinate, accuracy, captured epoch milliseconds and moving milliseconds. Include `sentMs`, batch `movingMs`, reported `shrinkMs` and `final`. The relay uses individual intervals, the saved balance and exemptions to calculate costs. A historical fix never triggers a swept crossing. Use a fresh endpoint for the return decision.
+
+With `durable` enabled retain local fixes until `saved` for this session confirms `capturedMs`. A socket acknowledgement can precede the Valkey save. Retain the last server overlay offline and move only the local GPS marker. Only the hider receives precise `moveMs`. Stop the local countdown while still or moving for free. Apply accumulated shrink only on the API.
+
+After shrink the nearest permitted point determines `returnMs` at 5 mph. Movement is free until re-entry or the deadline. A repeat outage retains the original deadline. Replay timestamped fixes for earlier re-entry. Offline crossings incur no retroactive penalty.
 
 ## Shrinking area
 
@@ -40,7 +48,7 @@ Every creation requires the full `hide` settings object. Both roles receive it i
 
 Each speed is 2–200 ft/s. Each duration is 1–1,440 whole minutes. Keep the existing `chase` wire phase between release and Endgame. The hider receives `moveClock` with rounded-up `seconds` and a `moving` flag indicating movement that spends time or shrinks the area. The seeker receives only `seconds` when sharing is enabled and no clock otherwise. The clock starts empty, has no cap and disappears at Endgame.
 
-While a question is open, freeze movement costs. Award unused active milliseconds at successful submission. A skip and a success both clear consecutive misses. Expiry returns the card immediately. The first three consecutive expiries multiply the current radius by 0.9487, 0.8944 and 0.5 respectively, clamped to the trigger. The fourth starts Endgame. Retain all previous exclusions. The latest `hideResult` contains question `id`, `kind` (answered, skipped or expired) and `misses`. Only the hider may receive `awardMs`. Deduplicate by question ID on reconnect. During Endgame the five-minute deadline leaves the question open and forces closing until resolution.
+From receipt until resolution or expiry, freeze movement costs. Award unused active milliseconds at successful submission. A skip and a success both clear consecutive misses. Expiry returns the card immediately. The first three consecutive expiries multiply the current radius by 0.9487, 0.8944 and 0.5 respectively, clamped to the trigger. The fourth starts Endgame. Retain all previous exclusions. The latest `hideResult` contains question `id`, `kind` (answered, skipped or expired) and `misses`. Only the hider may receive `awardMs`. Deduplicate by question ID on reconnect. During Endgame the five-minute deadline leaves the question open and forces closing until resolution.
 
 ## Player input
 
@@ -55,23 +63,25 @@ After synchronization send exactly type `input`, sessionId, roundId, seq and pay
 | speed | speed in mph from 0 through 10 | Host |
 | area | center [latitude, longitude] for a new round while waiting | Host |
 | headStart | minutes (nonnegative whole minutes, safe as integer milliseconds) | Original creator before first start |
-| start, pause, continue, reset | No extra fields | Host |
+| track | samples, sentMs, movingMs, shrinkMs, final | Reconnecting GPS phone |
+| receipt | questionId, delayMs since first receipt | Hider |
+| start, reset | No extra fields | Host |
 
 Send each new foreground fix once, usually about once a second. Use only valid accuracy through 20 m. Age must be nonnegative and remain within three seconds including transit. Capture order is measured per phone. The server uses elapsed receipt time for expiry. The shared square extends 804.672 m in each direction. Initial GPS centering rounds the host fix to a 0.01° grid. Manually moving the square takes precedence.
 
-Only the server chooses readiness, phase, locked zone, movement credit and clear geometry. Missing fixes pause the clock. After recovery, the server checks current distance without sweeping a path across the gap. A host pause requires an explicit continue. Reset retains area, sources, pair and game settings and advances roundId once.
+Only the server chooses readiness, phase, locked zone, movement credit and clear geometry. Missing fixes stop movement charges while the game clock runs. After recovery, the server checks current distance without sweeping a path across the gap. Reset retains area, sources, pair and game settings and advances roundId once.
 
 ## Head start
 
 Both roles receive headStartMinutes (default 5), canEditDuration, tooFar and, while preparing a timed start with a valid seeker position, waitingCircle with the seeker’s current center and radiusM. Start requires separation at most 15 m. Zero instead requires separation strictly greater than the trigger radius. The duration locks on first start and survives resets and role swaps.
 
-During play, optional headStart carries the fixed starting center in local meters, radiusM, seconds rounded up and violation. Its presence takes precedence over the underlying chase phase. Keep the map clear. Freeze the seeker’s accepted position at start. Neither circle includes a hider fix. After five continuous active seconds beyond 15 m, violation freezes only the countdown. Scoring continues. Reentry clears the grace period and hold. Expiry wins a tie. Full pauses stop both clocks. Reconnect with the current snapshot.
+During play, optional headStart carries the fixed starting center in local meters, radiusM, seconds rounded up and violation. Its presence takes precedence over the underlying chase phase. Keep the map clear. Freeze the seeker’s accepted position at start. Neither circle includes a hider fix. After five continuous active seconds beyond 15 m, violation freezes only the countdown. Scoring continues. Reentry clears the grace period and hold. Expiry wins a tie. Connection loss does not pause either clock. Reconnect with the current snapshot.
 
 On removal of headStart during live play, release once, then use phase and zone as usual. Check proximity at release. Reject phase overrides, questions and Found during the wait. Found still requires Endgame.
 
 ## State and privacy
 
-The server sends `state` with sessionId, roundId, shared increasing seq and a role-specific payload. Each payload contains accepted (last accepted input sequence for this role), status, phase, readiness, pause reason, center, sideM, zone, snap, own dot, source and own issue. Only the host gets seeker, speed and tooClose. No phone supplies an outline. No seeker message includes a private hider fix, trail, seed or moving trigger ring.
+The server sends `state` with sessionId, roundId, shared increasing seq and a role-specific payload. Each payload contains accepted (last accepted input sequence for this role), status, phase, readiness, location issue, center, sideM, zone, snap, own dot, source and own issue. Only the host gets seeker, speed and tooClose. No phone supplies an outline. No seeker message includes a private hider fix, trail, seed or moving trigger ring.
 
 Draw points as ordered local meter pairs. An empty array clears the square. An absent points field retains the previous outline during marker changes. Before Endgame, edge points form a fixed convex polygon with a variable vertex count. Apply these updates immediately. In Endgame, intersect the current points with `fixedOutline` from the last transition or resync. An empty fixed outline removes this limit. Both phones receive `permanentQuestions` and intersect the result with every calculated answer marked `permanent`, regardless of clue visibility. Only the host receives `blocked` when movement is refused. Other standard shapes have 128 vertices. Exterior Endgame shapes have 129 or 161. Changes coalesce to at most 4 Hz outside transitions. Snap on a full transition or count change, otherwise interpolate for 250 ms. The fixed zone has center and radiusM. It discloses the point of contact, and the late outline itself can narrow the location to a few feet.
 
@@ -79,13 +89,15 @@ Use at most 32 KiB per message and 24 incoming frames per second per socket incl
 
 ## Verification
 
-Run `npm run typecheck`, `npm run build`, `npm test`, `npm run test:history` and `npm run smoke`. The smoke test compares both map streams through Chase, pause, quiet heartbeat, reconnect and GPS contact. Run `node scripts/bench.mjs` after building for synthetic movement timing and heap use.
+Run `npm run typecheck`, `npm run build`, `npm test`, `npm run test:history` and `npm run smoke`. The smoke test compares both map streams through movement, reconnect and GPS contact. Run `node scripts/bench.mjs` after building for synthetic movement timing and heap use.
 
 Keep `docs/fixtures/engine.json` as a fixed reference from the retired Swift playground. Add new gameplay regressions directly to the API tests. Run `node scripts/fixtures.mjs` after building to refresh the wire and projection samples. Copy relay.json and projection.json from docs/fixtures to the sibling HidrSeekrTests directory and run the [paired tests](../../TWO_PHONE_TEST_PLAN.md).
 
 ## Questions and photos
 
-While playing, the seeker sends `ask` with the current lowercase `phase` and `card`. Card IDs are `short`, `long`, `direction`, `street`, `business`, `feet`, `selfie` and `random`. Only direction takes an `axis` of North or East. The host sends `submit` for a calculated answer or `cantAnswer` for any open question, each with `questionId`. Photo submission uses HTTP instead. The server uses the positions at submission.
+While playing, the seeker sends `ask` with the current lowercase `phase` and `card`. Card IDs are `short`, `long`, `direction`, `street`, `business`, `feet`, `selfie` and `random`. Only direction takes an `axis` of North or East. The host sends `submit` for a calculated answer or `cantAnswer` for any open question, each with `questionId`. Photo submission uses HTTP instead. The server fixes the seeker’s position at ask time, then uses the hider’s position at submission for distance and direction answers.
+
+The submitting phone must be online for questions, answers and Found. The peer may be offline. An undelivered question occupies the slot with `questions.pending` true. On first phone receipt, save the time and send `receipt`. Retry lost acknowledgements with the original elapsed delay. Repeated delivery never restarts the timer. Once received the timer continues through any later disconnect. No offline submissions are queued.
 
 State includes `questions` with optional open prompt, used IDs, cooldown seconds by card and remaining answer seconds. After Can’t answer, the optional `declined` prompt explains why the card returned until the next ask or phase change. It never enters clue history. Only the host receives the optional boolean `preview`. If the answer changes between map frames, the host receives a state update without outline points. The next scheduled map update still goes out on time. In Endgame an overdue prompt forces shrinking until closure. Timers advance only during play. Phase changes cancel the open prompt and refresh the deck. Accepted answers arrive as `answers` messages with sessionId, roundId, zero-based index and an answers array. Replace history starting at index, replaying from zero on resync. Each answer contains the prompt, id, at (epoch milliseconds) and, for calculations, yes and the seeker center in local meters. Distance prompts include radiusM. Reset clears history.
 
@@ -107,7 +119,7 @@ Send an optional `name` with `create` or `join` (up to 128 UTF-16 code units). B
 
 Each map payload includes `score` with `me`, `hider`, `round`, and `players`. Each player has a stable numeric `id`, a display `name`, and cumulative `seconds`. Names need not be unique. Sort by descending whole seconds and share ranks on equal totals. Scores update once per second during play even when the map is stationary. The scoring round advances only on Next Round. Area changes and test resets discard the unfinished attempt without advancing the scoring round.
 
-Count active time from round start, including any head start. The server freezes the displayed score when it receives the authenticated Found request. Processing and confirmation time do not count on acceptance. Failed uploads and rejected photos restore uninterrupted active time. Developer pauses never count. Keep fractions across rounds before displaying whole seconds.
+Count active time from round start, including any head start. The server freezes the displayed score when it receives the authenticated Found request. Processing and confirmation time do not count on acceptance. Failed uploads and rejected photos restore uninterrupted active time. Keep fractions across rounds before displaying whole seconds.
 
 Either player may request the next round. Between rounds only player 1 can send the input action `endGame` with no extra fields. Both receive `ended` with reason `finished` and their own final `score`. All players at the highest whole-second total win. Leave and timeout close the session without declaring winners.
 

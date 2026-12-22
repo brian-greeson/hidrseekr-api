@@ -112,7 +112,7 @@ test.each([0.4, 1.5, 5])('stop, retrace and run at %s m/s charge only moving sec
 });
 
 test.each([false, true])(
-  'free travel, submission positions and private awards, sharing %s',
+  'free travel, fixed question origins and private awards, sharing %s',
   (share) => {
     const { g, q, ask, send, state } = round(share);
     g.moveMs = 75_000;
@@ -121,7 +121,7 @@ test.each([false, true])(
     send('seeker', { action: 'manual', point: [200, 0], ended: true }, 70000);
     expect(g.moveMs).toBe(75000);
     expect(send('host', { action: 'submit', questionId }, 72000)).toBeUndefined();
-    expect(q.history[0]).toMatchObject({ center: [200, 0], yes: true, permanent: true });
+    expect(q.history[0]).toMatchObject({ center: [368, 420], yes: true, permanent: true });
     expect(g.permits([-700, 0])).toBe(false);
     const { h, s } = state(72000);
     expect(h.moveClock).toMatchObject({ seconds: 303 });
@@ -191,16 +191,16 @@ test('proximity cancels free travel and clears reserve without counting a miss',
   expect(q.open).toBeUndefined();
 });
 
-test('bank over an hour, no cap, and pause keeps remaining time', () => {
+test('bank over an hour, no cap, and the clock continues offline', () => {
   const { g, game, ask, send, q } = round();
   g.hide.minutes = { ...rules.minutes, short: 70 };
   const questionId = ask(0);
-  send('host', { action: 'pause' }, 1000);
+  game.interrupt("seeker");
   game.tick(40000);
-  send('host', { action: 'continue' }, 40000);
+
   send('host', { action: 'submit', questionId }, 40500);
-  expect(q.elapsedMs).toBe(1500);
-  expect(g.moveMs).toBe(4198500);
+  expect(q.elapsedMs).toBe(40500);
+  expect(g.moveMs).toBe(4159500);
 });
 
 test('Hide stops at the trigger radius without proximity and never reopens old ground', () => {

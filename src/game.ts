@@ -1,3 +1,4 @@
+import { returnDistance } from "./return.js";
 import { Islands } from "./islands.js";
 import { HeadStart, waitingRadius } from "./head-start.js";
 import { Scoring } from "./scoring.js";
@@ -34,7 +35,8 @@ function number(x: unknown, min: number, max: number): x is number {
 const freshMs = 3000;
 const outdatedMs = 15000;
 
-class Player {
+export class Player {
+  disconnected = false;
   holding = false;
   outdated = false;
   // Only a usable fix can start or extend the grace period.
@@ -42,7 +44,6 @@ class Player {
     if (this.ready && this.source === "GPS") this.holding = true;
     else this.invalidate(reason);
   }
-  pending: Point | undefined;
   source = "GPS";
   issue: string | null = "noFix";
   detector = new Detector();
@@ -51,7 +52,6 @@ class Player {
   accuracy = 0;
   invalidate(reason: string) {
     this.holding = this.outdated = false;
-    this.pending = undefined;
     this.issue = reason;
     this.detector = new Detector();
   }
@@ -60,21 +60,125 @@ class Player {
   }
 }
 export class Game {
+  requireReceipt = false;
+  durable = false;
+  returnUntil = 0;
+  private lastReturn = 0;
+  private interruptedGrace = false;
+  private chargeFrom = 0;
+  private freeUntil = 0;
+  private releasedAt = 0;
+  private reconnect(role: Role, point: Point, now: number) {
+    const player = this.players[role],
+      g = this.engine;
+    player.disconnected = false;
+    if (role !== "host" || this.status !== "playing" || this.headStart) return;
+    if (!this.interruptedGrace) {
+      const d = returnDistance(g, point);
+      this.returnUntil = d > 0 && Number.isFinite(d) ? now + (d / 2.2352) * 1000 : 0;
+      this.lastReturn = this.returnUntil;
+    }
+    this.interruptedGrace = false;
+    g.returning = this.returnUntil > now;
+  }
+  // Each batch carries raw fixes and the phone's moving intervals. Uploaded
+  // samples are never passed through the live proximity/crossing detector.
+  private track(role: Role, p: Message, now: number) {
+    const bad = "invalidPayload";
+    const player = this.players[role],
+      g = this.engine;
+    if (
+      player.source !== "GPS" ||
+      !player.disconnected ||
+      !Array.isArray(p.samples) ||
+      !p.samples.length ||
+      p.samples.length > 96 ||
+      !number(p.sentMs, 0, Number.MAX_SAFE_INTEGER) ||
+      typeof p.final !== "boolean"
+    )
+      return bad;
+    const fixes: { point: Point; at: number; captured: number; moving: number }[] = [];
+    let previous = -Infinity;
+    for (const v of p.samples) {
+      if (
+        !record(v) ||
+        !point(v.coordinate, 85, 180) ||
+        !number(v.accuracy, 0.001, 20) ||
+        !number(v.captured, 0, p.sentMs + 1000) ||
+        v.captured <= previous ||
+        !number(v.moving, 0, 3000)
+      )
+        return bad;
+      previous = v.captured;
+      if (v.captured <= player.captured) continue;
+      fixes.push({
+        point: project(this.center, v.coordinate as Point),
+        at: now + Math.min(0, v.captured - p.sentMs),
+        captured: v.captured,
+        moving: v.moving,
+      });
+    }
+    if (
+      p.movingMs !== undefined &&
+      (!number(p.movingMs, 0, 288000) ||
+        Math.abs(p.movingMs - p.samples.reduce((sum, v) => sum + v.moving, 0)) > 0.01)
+    )
+      return bad;
+    if (p.shrinkMs !== undefined && !number(p.shrinkMs, 0, Number.MAX_SAFE_INTEGER)) return bad;
+    for (const fix of fixes) {
+      if (role === "host" && this.status === "playing" && !this.headStart) {
+        const start = Math.max(
+          this.chargeFrom,
+          this.releasedAt,
+          this.freeUntil,
+          fix.at - fix.moving,
+          fix.at - (fix.captured - player.captured),
+        );
+        const grace = this.interruptedGrace ? this.lastReturn : 0;
+        g.spend(Math.max(0, fix.at - Math.max(start, grace)));
+        this.chargeFrom = Math.max(this.chargeFrom, fix.at);
+        if (this.interruptedGrace && fix.at <= this.lastReturn && g.allowed(fix.point)) {
+          this.returnUntil = this.lastReturn = 0;
+          g.returning = false;
+        }
+      }
+      player.captured = fix.captured;
+    }
+    const last = fixes.at(-1);
+    if (p.final && last && now - last.at <= freshMs) {
+      player.detector = new Detector();
+      player.sampleAt = last.at;
+      this.position(role, last.point, now, true);
+    }
+    return;
+  }
+
   roundId = 1;
   headStartMinutes = 5;
   private durationLocked = false;
   headStart?: HeadStart;
   private get tooFar() {
-    return this.headStartMinutes > 0 && this.status === "waiting" && this.ready &&
-      this.engine.separation > waitingRadius;
+    return (
+      this.headStartMinutes > 0 &&
+      this.status === "waiting" &&
+      this.ready &&
+      this.engine.separation > waitingRadius
+    );
   }
   readonly scoring = new Scoring();
   private lastScore = -1;
-  get board() { return this.scoring.board(this.questions.elapsedMs); }
+  get board() {
+    return this.scoring.board(this.questions.elapsedMs);
+  }
   questions = new Questions();
   find?: { id: string; status: "pending" | "confirmed" | "rejected" };
   get canFind() {
-    return !this.headStart && this.status === "playing" && !!this.engine.zone && this.find?.status !== "pending";
+    return (
+      !this.headStart &&
+      this.status === "playing" &&
+      !!this.engine.zone &&
+      this.find?.status !== "pending"
+    );
   }
   private clockAt = 0;
   private lastQuestions = "";
@@ -84,6 +188,8 @@ export class Game {
   private lastPreview: boolean | undefined;
   private advance(ms: number, speed?: number) {
     const q = this.questions;
+    if (this.engine.moving && !this.players.host.holding && !this.players.host.disconnected)
+      this.chargeFrom = Math.max(this.chargeFrom, ms);
     if (this.headStart) {
       const used = this.headStart.advance(Math.max(0, ms - this.clockAt));
       q.elapsedMs += used;
@@ -91,6 +197,7 @@ export class Game {
       if (speed) this.engine.freeTravel(used / 1000, speed);
       if (!this.headStart.finished) return;
       delete this.headStart;
+      this.releasedAt = this.clockAt;
       this.engine.resume(this.clockAt / 1000);
       this.engine.check();
       q.sync(this.engine);
@@ -119,8 +226,7 @@ export class Game {
   center: Point = [45.527, -122.626];
   private chooseCenter = true;
   speed = 4;
-  status: "waiting" | "playing" | "paused" | "complete" = "waiting";
-  private held = false;
+  status: "waiting" | "playing" | "complete" = "waiting";
   private stopAt = Infinity;
   private lastFrame = -Infinity;
   private sequence = 0;
@@ -140,24 +246,29 @@ export class Game {
     );
   }
   private get reason() {
-    if (this.held) return "hostPaused";
     if (!this.players.host.ready) return "hostUnavailable";
     if (!this.players.seeker.ready) return "seekerUnavailable";
     return null;
   }
   interrupt(role: Role) {
     // The other phone can keep reporting live positions during a reconnect.
-    if (this.players[role].source === "GPS") this.players[role].missed("noFix");
+    const player = this.players[role];
+    if (player.source === "GPS") {
+      if (!player.disconnected && role === "host") {
+        this.engine.stop();
+        this.chargeFrom = Math.max(player.sampleAt, this.chargeFrom);
+        this.interruptedGrace = this.returnUntil > this.clockAt;
+        const q = this.questions;
+        this.freeUntil =
+          q.open && !q.pending ? this.clockAt + Math.max(0, q.dueMs - q.elapsedMs) : 0;
+      }
+      player.disconnected = true;
+      player.missed("noFix");
+    }
     if (this.status === "playing") return;
     for (const p of Object.values(this.players)) {
       if (p.source !== "GPS") p.invalidate("noFix");
     }
-    this.pauseIfNeeded();
-  }
-  private pauseIfNeeded() {
-    if (this.ready || this.status !== "playing") return;
-    this.status = "paused";
-    this.stopAt = Infinity;
   }
   private play(now: number) {
     const g = this.engine;
@@ -165,14 +276,8 @@ export class Game {
     this.clockAt = now;
     g.resume(now / 1000);
     g.gps = this.players.host.source === "GPS";
-    // Restore both current positions before checking proximity. Never sweep a gap.
-    const { host, seeker } = this.players;
-    if (seeker.pending) g.seeker = seeker.pending;
-    if (this.headStart) {
-      if (host.pending) g.host = host.pending;
-      this.headStart.locate(g.seeker);
-    } else if (host.pending) g.move(true, host.pending, true);
-    host.pending = seeker.pending = undefined;
+    this.releasedAt = now;
+    this.headStart?.locate(g.seeker);
     if (!this.headStart) g.check();
   }
   tick(now: number) {
@@ -188,9 +293,15 @@ export class Game {
       }
       if (r === "host" && p.holding) this.engine.stop();
     }
-    this.pauseIfNeeded();
     if (this.status !== "playing") return;
     const g = this.engine;
+    if (!this.players.host.ready) g.stop();
+    if (this.returnUntil && now >= this.returnUntil) {
+      this.returnUntil = 0;
+      g.returning = false;
+      g.stop();
+      if (!g.allowed(g.host)) g.blocked = true;
+    }
     if (now >= this.stopAt) {
       this.advance(this.stopAt);
       g.stop();
@@ -219,19 +330,19 @@ export class Game {
       if (this.players.seeker.source === "Auto") this.players.seeker.source = "Manual";
       this.reset();
     }
-    this.pauseIfNeeded();
-    if (this.status === "paused" && !this.held && this.ready) this.play(now);
+
     this.questions.sync(this.engine);
     return;
   }
   private reset() {
+    this.returnUntil = this.lastReturn = this.chargeFrom = this.freeUntil = this.releasedAt = 0;
+    this.interruptedGrace = false;
     this.scoring.reset();
     delete this.headStart;
     delete this.find;
     this.questions = new Questions();
     this.roundId++;
     this.status = "waiting";
-    this.held = false;
     this.stopAt = Infinity;
     const previous = this.engine;
     this.engine = new Engine(randomInt(10000), previous.hide);
@@ -250,22 +361,47 @@ export class Game {
   private position(role: Role, point: Point, now: number, stop: boolean) {
     const p = this.players[role],
       g = this.engine;
-    const continuous = this.status === "playing" && p.ready;
-    const jump = p.holding;
+    const continuous = this.status === "playing";
+    const jump = p.holding || !p.ready || p.disconnected;
+    const recovering = p.disconnected;
+    if (recovering) this.reconnect(role, point, now);
+    if (
+      role === "host" &&
+      continuous &&
+      !this.headStart &&
+      (g.returning || recovering || !g.allowed(g.host))
+    ) {
+      if (g.allowed(point)) {
+        this.returnUntil = 0;
+        g.returning = false;
+      }
+      g.host = point;
+      g.blocked = !g.returning && !g.allowed(point);
+      g.stop();
+      if (!g.returning && g.blocked && !stop && !g.zone) g.resumeMovement();
+      p.holding = p.outdated = false;
+      p.issue = null;
+      if (!g.returning && !g.blocked && !this.players.seeker.disconnected) g.check();
+      return;
+    }
     p.holding = p.outdated = false;
     p.issue = null;
     if (continuous && this.headStart) {
       g[role] = point;
       if (role === "seeker") this.headStart.locate(point);
     } else if (continuous) {
-      g.move(role === "host", point, jump);
+      g.move(
+        role === "host",
+        point,
+        jump,
+        !this.players[role === "host" ? "seeker" : "host"].disconnected,
+      );
       if (role === "host") {
         if (stop) g.stop();
         this.stopAt = p.source === "Manual" && !stop ? now + 350 : Infinity;
       }
     } else {
-      if (this.status === "paused") p.pending = point;
-      else g[role] = point;
+      g[role] = point;
     }
   }
   private input(role: Role, p: Message, now: number, transit: number) {
@@ -299,6 +435,21 @@ export class Game {
           this.find.status = "rejected";
         }
         return;
+      case "track":
+        return this.track(role, p, now);
+      case "receipt": {
+        if (
+          role !== "host" ||
+          typeof p.questionId !== "string" ||
+          !number(p.delayMs, 0, Number.MAX_SAFE_INTEGER) ||
+          !fields("questionId", "delayMs")
+        )
+          return bad;
+        const q = this.questions;
+        if (!q.receipt(p.questionId, p.delayMs)) return bad;
+        if (player.disconnected && p.delayMs > 0) this.freeUntil = now + q.dueMs - q.elapsedMs;
+        return;
+      }
       case "ask":
         if (
           this.headStart ||
@@ -308,7 +459,13 @@ export class Game {
           p.phase !== g.phase ||
           typeof p.card !== "string" ||
           !(p.card === "direction" ? fields("card", "phase", "axis") : fields("card", "phase")) ||
-          !this.questions.ask(p.card, p.axis, g.zone ? 5 : g.hide.minutes[p.card])
+          !this.questions.ask(
+            p.card,
+            p.axis,
+            g.zone ? 5 : g.hide.minutes[p.card],
+            g.seeker,
+            this.requireReceipt,
+          )
         )
           return bad;
         return;
@@ -330,8 +487,10 @@ export class Game {
           !["stale", "outside", "noFix", "background", "inaccurate"].includes(p.reason)
         )
           return bad;
-        if (p.reason === "outside" || p.reason === "background") player.invalidate(p.reason);
-        else player.missed(p.reason);
+        if (p.reason === "outside" || p.reason === "background") {
+          player.invalidate(p.reason);
+          if (role === "host") g.stop();
+        } else player.missed(p.reason);
         return;
       case "source": {
         if (
@@ -339,6 +498,7 @@ export class Game {
           !(p.source === "GPS" || p.source === "Manual" || (p.source === "Auto" && role === "host"))
         )
           return bad;
+        player.disconnected = false;
         if (role === "host") {
           g.stop();
           g.gps = p.source === "GPS";
@@ -392,11 +552,14 @@ export class Game {
           if (other.source === "GPS") other.invalidate("noFix");
         }
         const local = project(this.center, coordinate);
-        if (!point(local, half)) {
+        if (
+          !point(local, half) &&
+          (this.status !== "playing" || (!player.disconnected && !g.returning))
+        ) {
           player.invalidate("outside");
           return;
         }
-        if (player.holding) player.detector = new Detector();
+        if (player.holding || player.disconnected) player.detector = new Detector();
         const estimate = player.detector.accept(
           local,
           p.capturedMs / 1000,
@@ -426,8 +589,12 @@ export class Game {
       case "headStart":
         if (this.durationLocked || this.status !== "waiting" || this.scoring.player(role) !== 1)
           return "unauthorized";
-        if (!fields("minutes") || !number(p.minutes, 0, Number.MAX_SAFE_INTEGER / 60000) ||
-            !Number.isInteger(p.minutes)) return bad;
+        if (
+          !fields("minutes") ||
+          !number(p.minutes, 0, Number.MAX_SAFE_INTEGER / 60000) ||
+          !Number.isInteger(p.minutes)
+        )
+          return bad;
         this.headStartMinutes = p.minutes;
         return;
       case "start":
@@ -435,20 +602,11 @@ export class Game {
         if (this.close) return "tooClose";
         if (this.tooFar) return "tooFar";
         this.durationLocked = true;
-        if (this.headStartMinutes) this.headStart = new HeadStart([...g.seeker], this.headStartMinutes * 60000);
+        if (this.headStartMinutes)
+          this.headStart = new HeadStart([...g.seeker], this.headStartMinutes * 60000);
         this.chooseCenter = false;
         this.scoring.start(now);
         this.play(now);
-        return;
-      case "pause":
-        if (!fields() || this.status !== "playing") return "notPlaying";
-        this.held = true;
-        this.status = "paused";
-        this.stopAt = Infinity;
-        return;
-      case "continue":
-        if (!fields() || !this.held || !this.ready) return "notReady";
-        this.held = false;
         return;
       case "reset":
         if (!fields()) return bad;
@@ -466,8 +624,10 @@ export class Game {
       hide: g.hide,
       headStartMinutes: this.headStartMinutes,
       headStart: this.headStart?.state,
-      waitingCircle: this.status === "waiting" && this.headStartMinutes && this.players.seeker.ready
-        ? { center: g.seeker, radiusM: waitingRadius } : undefined,
+      waitingCircle:
+        this.status === "waiting" && this.headStartMinutes && this.players.seeker.ready
+          ? { center: g.seeker, radiusM: waitingRadius }
+          : undefined,
       tooFar: this.tooFar,
       permanentQuestions: true,
       status: this.status,
@@ -486,7 +646,7 @@ export class Game {
     const player = (role: Role) => {
       const p = this.players[role];
       return {
-        point: p.pending ?? this.engine[role],
+        point: this.engine[role],
         source: p.source,
         issue: p.issue,
         valid: p.ready,
@@ -512,11 +672,13 @@ export class Game {
     const common = this.common();
     const q = this.questions;
     const questions = q.state();
-    const showClock = !g.zone && !this.headStart &&
-      (this.status === "playing" || this.status === "paused");
+    const showClock = !g.zone && !this.headStart && this.status === "playing";
     const secondsLeft = Math.max(0, Math.ceil((g.moveMs - 1e-6) / 1000));
     const clock = showClock
-      ? { seconds: secondsLeft, moving: this.status === "playing" && g.moving && !g.freeMove }
+      ? {
+          seconds: secondsLeft,
+          moving: this.status === "playing" && g.moving && !g.freeMove && !g.returning,
+        }
       : undefined;
     const clockKey = JSON.stringify(clock ?? null);
     const clockChanged = clockKey !== this.lastClock;
@@ -533,6 +695,7 @@ export class Game {
       common,
       this.find,
       g.outside,
+      this.returnUntil,
       this.speed,
       this.close,
       ...roles.map((r) => [this.players[r].source, this.players[r].issue]),
@@ -568,8 +731,10 @@ export class Game {
       this.lastHostSeq = this.next.host;
       this.lastPreview = preview;
       const points = publishMap && (transition || key !== this.geometry) ? g.points : undefined;
-      const islandMask = points && g.islands && (!g.zone || transition)
-        ? g.islands?.compressedMask ?? "" : undefined;
+      const islandMask =
+        points && g.islands && (!g.zone || transition)
+          ? (g.islands?.compressedMask ?? "")
+          : undefined;
       const seekerChanged = !this.seekerMarker || distance(this.seekerMarker, g.seeker) > 0;
       if (publishMap) {
         this.previous = control;
@@ -583,7 +748,10 @@ export class Game {
         if (
           role === "seeker" &&
           (!publishMap ||
-            (!scoreChanged && !questionChanged && !points && !seekerChanged &&
+            (!scoreChanged &&
+              !questionChanged &&
+              !points &&
+              !seekerChanged &&
               !(clockChanged && g.hide.share)))
         )
           continue;
@@ -596,15 +764,23 @@ export class Game {
           ...(this.find && { find: this.find }),
           questions,
           ...(clock && role === "host" && { moveClock: clock }),
-          ...(clock && role === "seeker" && g.hide.share && { moveClock: { seconds: secondsLeft } }),
-          ...(q.result && (!g.zone || q.misses === 4) && {
-            hideResult: {
-              id: q.result.id,
-              kind: q.result.kind,
-              misses: q.misses,
-              ...(role === "host" && { awardMs: q.result.awardMs }),
-            },
-          }),
+          ...(clock &&
+            role === "seeker" &&
+            g.hide.share && { moveClock: { seconds: secondsLeft } }),
+          ...(q.result &&
+            (!g.zone || q.misses === 4) && {
+              hideResult: {
+                id: q.result.id,
+                kind: q.result.kind,
+                misses: q.misses,
+                ...(role === "host" && { awardMs: q.result.awardMs }),
+              },
+            }),
+          ...(role === "host" && this.returnUntil > now && { returnMs: this.returnUntil - now }),
+          ...(role === "host" && player.source === "GPS" && clock && { moveMs: g.moveMs }),
+          ...(this.durable && { durable: true }),
+          ...(player.disconnected && { recovering: true }),
+          ...(Number.isFinite(player.captured) && { capturedMs: player.captured }),
           accepted: this.next[role] - 1,
           points,
           ...(islandMask !== undefined && { islandMask }),
