@@ -4,9 +4,8 @@ Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simu
 
 ## Pairing and continuity
 
-- Host sends `create`. Save the `created` response's sessionId, private token and six-character code (including leading zeros). Codes expire after 120 seconds.
-- Seeker sends `join` with code. A single requestId links the seeker's `pending` and host's `joinRequested`. Host sends `decide` with requestId and boolean approve. Seeker may send `withdraw`. Denial, withdrawal or 30-second expiry sends `joinClosed` with reason. The code can still be used until it expires.
-- Approval consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone keeps its own token in memory.
+- Host sends `create`. Save the `created` response's sessionId, private token and six-character code (including leading zeros). Codes expire after 10 minutes.
+- Seeker sends `join` with the code from a link or manual entry. The first valid join immediately consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone keeps its own token in memory.
 - Either phone may send `ping` with a nonce of up to 64 characters. Only the sender gets `pong`. Protocol pings check connection health and estimate transit. Neither heartbeat refreshes location.
 - Loss sends `peerStatus` with connected false. Active play continues during reconnects. Reopen within 60 seconds of first loss and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
 - Either player may send `leave`. On `ended`, timeout, invalidResume or server restart discard credentials and pair again. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
@@ -101,7 +100,7 @@ Send a JPEG body up to 1,000,000 bytes and 2048 pixels on its longest edge via P
 
 ## Invites, finds and role changes
 
-Sharing uses the configured app association on the hosted relay at `/join/{six digits}`. The web preview does not join a session. Opening the invite in iOS sends the existing join request over the configured relay and requires the hider’s approval. The fallback page opens `hidrseekr://join/{six digits}`. The URL contains no session token.
+Sharing uses the configured app association on the hosted relay at `/join/{six digits}`. The web preview does not join a session. Opening the invite in iOS immediately joins over the configured relay using the same single-use code as manual entry. The fallback page opens `hidrseekr://join/{six digits}`. The URL contains no session token.
 
 During active Endgame the seeker can PUT a JPEG to `/photos/{sessionId}/{roundId}/find` under the same limits as question photos. Each accepted upload gets a unique ID. Both players receive `find` with `id` and `status` in the map payload. Only one find can be pending. Read the photo with the existing authenticated GET using that ID. A pending find survives reconnects.
 

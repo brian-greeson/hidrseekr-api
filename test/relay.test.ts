@@ -111,9 +111,6 @@ async function pair() {
   const { h, code, sessionId } = host;
   const j = await phone();
   j.send("join", { code });
-  const { requestId } = await j.read("pending");
-  expect(await h.read("joinRequested")).toEqual({ type: "joinRequested", requestId });
-  h.send("decide", { requestId, approve: true });
   const base = { type: "paired", sessionId, roundId: 1, nextSeq: 1 };
   expect(await h.read("paired")).toEqual({ ...base, role: "host" });
   const result = await j.read("paired");
@@ -132,47 +129,29 @@ test("approval consumes code and binds both phones", async () => {
   await other.error("invalidCode");
 });
 
-test("only one pending join, only host decides, slot can reopen", async () => {
+test("the first join consumes the invite even with simultaneous attempts", async () => {
   const { h, code } = await create();
-  const a = await phone(),
-    b = await phone();
+  const a = await phone(), b = await phone();
   a.send("join", { code });
   b.send("join", { code });
-  const { requestId } = await h.read("joinRequested");
+  await h.read("paired");
   const first = await Promise.all([a, b].map((p) => p.next()));
-  expect(first.map((m) => m.type).sort()).toEqual(["error", "pending"]);
-  const j = first[0].type === "pending" ? a : b;
-  j.send("decide", { requestId, approve: true });
-  await j.error("unauthorized");
-  h.send("decide", { requestId, approve: false });
-  for (const p of [h, j]) expect((await p.read("joinClosed")).reason).toBe("denied");
-  for (const reason of ["withdrawn", "expired"]) {
-    j.send("join", { code });
-    await j.read("pending");
-    await h.read("joinRequested");
-    if (reason === "withdrawn") j.send("withdraw");
-    else {
-      time += 30000;
-      h.send("decide", { requestId, approve: true });
-    }
-    for (const p of [h, j]) expect((await p.read("joinClosed")).reason).toBe(reason);
-    if (reason === "expired") await h.error("invalidRequest");
-  }
+  expect(first.map((m) => m.type).sort()).toEqual(["error", "paired"]);
+  expect(first.find((m) => m.type === "error")?.code).toBe("invalidCode");
 });
-test("code expiry cuts pending short and join limits survive socket changes", async () => {
+
+test("invites expire at exactly ten minutes and join limits survive socket changes", async () => {
   const { h, code } = await create();
-  const j = await phone();
-  time += 119999;
-  j.send("join", { code });
-  await j.read("pending");
-  await h.read("joinRequested");
-  time++;
+  time += 600000;
   const other = await phone();
   for (let i = 0; i < 10; i++) {
     other.send("join", { code });
-    await other.error(i < 9 ? "invalidCode" : "rateLimited");
+    await other.error("invalidCode");
   }
-  for (const p of [h, j]) expect((await p.read("ended")).reason).toBe("codeExpired");
+  const retry = await phone();
+  retry.send("join", { code });
+  await retry.error("rateLimited");
+  expect((await h.read("ended")).reason).toBe("codeExpired");
 });
 
 function frame(sessionId: string, payload: unknown, seq = 1, roundId = 1) {
@@ -365,25 +344,18 @@ test("nonce stays local and missed protocol pong terminates dead socket", async 
   expect((await once(dead, "close"))[0]).toBe(1006);
 });
 
-test("pending disconnect releases the slot and cannot terminate the host session", async () => {
+test("the code works just before ten minutes with no approval", async () => {
   const { h, code } = await create();
-  const p = await phone();
-  p.send("join", { code });
-  await p.read("pending");
-  await h.read("joinRequested");
-  p.send("leave");
-  await p.error("unauthorized");
-  p.socket.terminate();
-  expect((await h.read("joinClosed")).reason).toBe("withdrawn");
-  const replacement = await phone();
-  replacement.send("join", { code });
-  await replacement.read("pending");
-  await h.read("joinRequested");
+  const j = await phone();
+  time += 599999;
+  j.send("join", { code });
+  await h.read("paired");
+  await j.read("paired");
 });
 
 test("quiet pairing survives heartbeats and expires without new requests", async () => {
   const { h } = await create();
-  for (let i = 1; i < 8; i++) {
+  for (let i = 1; i < 40; i++) {
     time += 15000;
     vi.advanceTimersByTime(500);
     await once(h.socket, "ping");
@@ -750,9 +722,6 @@ test("names and game ownership survive swaps, active time includes rejected revi
   h.send("create", { name: " Riley " });
   const { code, sessionId, token } = await h.read("created");
   j.send("join", { code, name: "   " });
-  const { requestId } = await j.read("pending");
-  await h.read("joinRequested");
-  h.send("decide", { requestId, approve: true });
   await h.read("paired");
   const guest = await j.read("paired");
   const start = (await maps(h, j)).score;

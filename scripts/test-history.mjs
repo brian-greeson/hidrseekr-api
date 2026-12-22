@@ -96,11 +96,6 @@ try {
   sessions.handle(host, { type: "create", name: "First" }, now);
   const session = host.session;
   sessions.handle(friend, { type: "join", code: session.code, name: "Second" }, now);
-  sessions.handle(
-    host,
-    { type: "decide", requestId: session.pending.requestId, approve: true },
-    now,
-  );
   const input = (phone, action, extra = {}) => {
     const role = phone === session.host ? "host" : "seeker";
     sessions.handle(

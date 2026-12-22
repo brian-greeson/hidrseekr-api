@@ -7,6 +7,8 @@ import type { Client } from "./relay.js";
 
 import { playerName, type RoundResult } from "./scoring.js";
 import { Game, exact, record, type Message } from "./game.js";
+const inviteLifetimeMs = 10 * 60 * 1000;
+
 function fields(m: Message, ...keys: string[]) {
   return exact(m, "type", ...keys);
 }
@@ -32,7 +34,6 @@ export class Session {
 
   readonly id = randomUUID();
   readonly tokens = { host: token(), seeker: token() };
-  pending?: { client: Client; requestId: string; expires: number };
   seeker?: Client;
   paired = false;
 
@@ -100,18 +101,16 @@ export class Sessions {
       games: Array.from(this.sessions.values(), (s) => ({
         id: s.id,
         started: s.started,
-        created: s.expires - 120000,
+        created: s.expires - inviteLifetimeMs,
         round: s.game.roundId,
         phase: s.game.engine.phase,
         status: !s.paired
-          ? s.pending
-            ? "approval"
-            : "pairing"
+          ? "pairing"
           : s.deadline
             ? "reconnecting"
             : s.game.status,
         host: s.host?.id,
-        seeker: s.seeker?.id ?? s.pending?.client.id,
+        seeker: s.seeker?.id,
         messages: s.hostMessages + s.seekerMessages,
       })),
     };
@@ -134,14 +133,6 @@ export class Sessions {
   private codes = new Map<string, Session>();
   private attempts = new Map<string, number[]>();
 
-  private withdraw(s: Session, reason: string) {
-    if (!s.pending) return;
-    const { client, requestId } = s.pending;
-    delete s.pending;
-    delete client.session;
-    for (const c of [client, s.host]) c?.send({ type: "joinClosed", reason, requestId });
-  }
-
   private end(s: Session, reason: string, byAdmin = false) {
     if (s.started !== undefined) {
       const ended = this.now();
@@ -159,7 +150,7 @@ export class Sessions {
     this.clearPhotos(s);
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);
-    for (const c of [s.host, s.pending?.client, s.seeker]) {
+    for (const c of [s.host, s.seeker]) {
       if (!c) continue;
       delete c.session;
       const me = s.game.scoring.player(c === s.host ? "host" : "seeker");
@@ -175,7 +166,6 @@ export class Sessions {
   disconnect(c: Client, now: number) {
     const s = c.session;
     if (!s) return;
-    if (s.pending?.client === c) return this.withdraw(s, "withdrawn");
     if (!s.paired) return this.end(s, "left");
     delete c.session;
     s.game.interrupt(s.host === c ? "host" : "seeker");
@@ -194,7 +184,6 @@ export class Sessions {
     for (const s of this.sessions.values()) {
       if (s.deadline !== undefined && now >= s.deadline) this.end(s, "timeout");
       else if (!s.paired && now >= s.expires) this.end(s, "codeExpired");
-      else if (s.pending && now >= s.pending.expires) this.withdraw(s, "expired");
     }
     for (const [ip, times] of this.attempts) {
       if (times.at(-1)! <= now - 60000) this.attempts.delete(ip);
@@ -225,7 +214,7 @@ export class Sessions {
         return c.send({ type: "pong", nonce: m.nonce });
       case "leave":
         if (!fields(m)) return c.error("invalidMessage");
-        if (!s || s.pending?.client === c) return c.error("unauthorized");
+        if (!s) return c.error("unauthorized");
         return this.end(s, "left");
       case "resume": {
         if (s) return c.error("busy");
@@ -272,7 +261,7 @@ export class Sessions {
         do {
           code = randomInt(1000000).toString().padStart(6, "0");
         } while (this.codes.has(code));
-        const session = new Session(c, code, now + 120000, this.push);
+        const session = new Session(c, code, now + inviteLifetimeMs, this.push);
         session.game.scoring.names[1] = name;
         if (validHide(m.hide)) session.game.engine.hide = m.hide;
         if (validIslands(m.islands))
@@ -298,46 +287,24 @@ export class Sessions {
           return c.error("invalidMessage");
         const target = this.codes.get(m.code);
         if (!target || !target.host?.open) return c.error("invalidCode");
-        if (target.pending) return c.error("busy");
-        const requestId = randomUUID();
         target.game.scoring.names[2] = name;
-        target.pending = { client: c, requestId, expires: Math.min(target.expires, now + 30000) };
+        target.seeker = c;
         c.session = target;
-        c.send({ type: "pending", requestId });
-        return target.host.send({ type: "joinRequested", requestId });
-      }
-      case "decide": {
-        if (!s || s.host !== c) return c.error("unauthorized");
-        if (
-          !fields(m, "requestId", "approve") ||
-          typeof m.approve !== "boolean" ||
-          typeof m.requestId !== "string"
-        )
-          return c.error("invalidMessage");
-        if (!s.pending || s.pending.requestId !== m.requestId || !s.pending.client.open)
-          return c.error("invalidRequest");
-        if (!m.approve) return this.withdraw(s, "denied");
-        s.seeker = s.pending.client;
-        delete s.pending;
-        s.paired = true;
-        s.started = now;
+        target.paired = true;
+        target.started = now;
         this.total++;
-        this.codes.delete(s.code);
+        this.codes.delete(target.code);
         const pair = {
           ...(this.push && { supportsAlerts: true }),
           type: "paired",
-          sessionId: s.id,
+          sessionId: target.id,
           roundId: 1,
           nextSeq: 1,
         };
-        c.send({ ...pair, role: "host" });
-        s.seeker.send({ ...pair, role: "seeker", token: s.tokens.seeker });
-        return s.publish(now, true);
+        target.host.send({ ...pair, role: "host" });
+        c.send({ ...pair, role: "seeker", token: target.tokens.seeker });
+        return target.publish(now, true);
       }
-      case "withdraw":
-        if (!fields(m)) return c.error("invalidMessage");
-        if (!s || s.pending?.client !== c) return c.error("unauthorized");
-        return this.withdraw(s, "withdrawn");
       case "input": {
         if (!s?.paired) return c.error("unauthorized");
         if (m.sessionId !== s.id) return c.error("wrongSession");

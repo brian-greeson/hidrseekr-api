@@ -57,9 +57,6 @@ async function run() {
   host.send("create");
   const { sessionId, code } = (await host.read("created")).m;
   seeker.send("join", { code });
-  const { requestId } = (await seeker.read("pending")).m;
-  check((await host.read("joinRequested")).m.requestId === requestId, "Request mismatch");
-  host.send("decide", { requestId, approve: true });
   const { token } = (await seeker.read("paired")).m;
   await host.read("paired");
   let h = 1,
