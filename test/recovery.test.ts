@@ -24,9 +24,9 @@ function phone() {
 function pair(s: Sessions) {
   const host = phone(),
     seeker = phone();
-  s.handle(host.client, { type: "create", protocolVersion: 2, hide: rules }, 0);
+  s.handle(host.client, { type: "create", protocolVersion: 3, consent: true, hide: rules }, 0);
   const game = host.client.session!;
-  s.handle(seeker.client, { type: "join", protocolVersion: 2, code: game.code }, 0);
+  s.handle(seeker.client, { type: "join", protocolVersion: 3, consent: true, code: game.code }, 0);
   return { host, seeker, game };
 }
 
@@ -41,7 +41,7 @@ test("second phone starts a strict four-hour deadline and either resume resets i
   sessions.disconnect(seeker.client, now);
   sessions.handle(
     host.client,
-    { type: "resume", protocolVersion: 2, sessionId: game.id, token: game.tokens.host },
+    { type: "resume", protocolVersion: 3, sessionId: game.id, token: game.tokens.host },
     (now += absenceMs),
   );
   expect(game.host).toBe(host.client);
@@ -181,7 +181,7 @@ test.runIf(process.env.TEST_VALKEY_URL)(
       const r = phone();
       sessions.handle(
         r.client,
-        { type: "resume", protocolVersion: 2, sessionId: id, token: game.tokens.host },
+        { type: "resume", protocolVersion: 3, sessionId: id, token: game.tokens.host },
         200,
       );
       await vi.waitFor(() => expect(r.messages.some((m) => m.type === "resumed")).toBe(true));
@@ -252,4 +252,33 @@ test("an interruption spanning the return deadline cannot grant a second grace p
   expect(g.returnUntil).toBe(0);
   expect(g.engine.moveMs).toBeCloseTo(8500);
   expect(g.engine.blocked).toBe(true);
+});
+
+test("a completed round still exchanges live fixes without changing scores", () => {
+  const sessions = new Sessions(() => 1000);
+  const { game: session, host, seeker } = pair(sessions);
+  const g = session.game;
+  const input = (client: Client, seq: number, payload: Message) =>
+    sessions.handle(client, { type: "input", sessionId: session.id, roundId: g.roundId, seq, payload }, 1000);
+  input(host.client, 1, { action: "start" });
+  expect(g.preparing).toBe(true);
+  const fix = { action: "gps", coordinate: [45.52, -122.62], accuracyM: 4, ageMs: 0, capturedMs: 1000 };
+  input(host.client, 2, fix);
+  input(seeker.client, 1, fix);
+  expect(g.status).toBe("playing");
+  g.status = "complete";
+  const scores = g.board.players;
+  input(seeker.client, 2, { ...fix, capturedMs: 2000, coordinate: [45.5201, -122.62] });
+  expect(g.players.seeker.captured).toBe(2000);
+  expect(g.board.players).toEqual(scores);
+  expect(g.status).toBe("complete");
+  expect(decode(snapshot(session, 2000)).game.sharing).toBe(true);
+  input(seeker.client, 3, { action: "nextRound" });
+  expect(g.status).toBe("waiting");
+  expect(g.sharing).toBe(true);
+  input(host.client, 3, { ...fix, capturedMs: 3000 });
+  expect(g.players.seeker.captured).toBe(3000);
+  sessions.handle(host.client, { type: "leave" }, 3000);
+  input(seeker.client, 4, { ...fix, capturedMs: 4000 });
+  expect(seeker.messages.at(-1)).toMatchObject({ type: "error", code: "unauthorized" });
 });

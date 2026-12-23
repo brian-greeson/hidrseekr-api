@@ -1,14 +1,18 @@
 # Two-phone game protocol
 
-Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simulator loopback `ws://127.0.0.1:3000/relay`. The endpoint path stays unchanged. Include numeric `protocolVersion: 2` on every `create`, `join` and `resume`. Missing or unsupported versions receive `updateRequired` before an invite is allocated or consumed or a session is resumed. Both phones must update. Send one UTF-8 JSON object per text message with a string `type`. Do not put credentials in URLs. [Synthetic examples](fixtures/relay.json) are decoded by the Swift tests.
+Run a single Node process. Health is `GET /up`. Use `wss://<host>/relay` or simulator loopback `ws://127.0.0.1:3000/relay`. The endpoint path stays unchanged. Include numeric `protocolVersion: 3` on every `create`, `join` and `resume`. Missing or unsupported versions receive `updateRequired` before an invite is allocated or consumed or a session is resumed. Both phones must update. Send one UTF-8 JSON object per text message with a string `type`. Do not put credentials in URLs. [Synthetic examples](fixtures/relay.json) are decoded by the Swift tests.
 
 ## Pairing and continuity
+
+Both `create` and `join` require `consent: true` after the player accepts sharing for this game. Links prefill Join. The lobby omits center, own, seeker and waitingCircle. Do not collect, queue or send positions until the relay reports `sharing: true`. Only the first host `start` enables this. While `preparing` is true the relay waits for both phones and valid spacing, then starts the clock automatically. Sharing continues through results, role swaps and reconnects until game closure. Use the ordinary Start Round action on later rounds.
+
+`paired` also supplies a separate `leaveToken` for cancellation only. On Leave stop GPS and discard all tracks and resume data immediately. To retry a failed leave, send `cancelGame` with sessionId and the leave-only credential in `token` on a fresh connection. It returns an idempotent `ended` acknowledgement. Never resume to deliver a cancellation.
 
 - Host sends `create`. Save the `created` response's sessionId, private token and six-character code (including leading zeros). Codes expire after 10 minutes.
 - Seeker sends `join` with the code from a link or manual entry. The first valid join immediately consumes the code. Each phone receives `paired` with role (host or seeker), sessionId, roundId, nextSeq and a full `state`. Only the seeker receives a new token. Each phone saves its own credential in Keychain.
 - Either phone may send `ping` with a nonce of up to 64 characters. Only the sender gets `pong`. Protocol pings check connection health and estimate transit. Neither heartbeat refreshes location.
 - Loss sends `peerStatus` with connected false. Active play continues during reconnects. After more than four continuous hours with both phones absent, end the session. Either authenticated return clears the deadline. Reopen automatically and send `resume` with sessionId and token. Read roundId, nextSeq and peerConnected from `resumed`. Once both are connected the peer receives connected true and both receive full state. Supply fresh GPS or reaffirm a test source. Stale commands are discarded. A pending offline host reset is valid only against its original round.
-- Either player may send `leave`. Clear credentials and local tracks on explicit leave, `ended` or `invalidResume`. Retry after a restart with the saved session. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
+- Either player may send `leave`. Clear credentials and local tracks on explicit leave, `ended` or `invalidResume`. Only resume a game that has not been left. Errors contain only type and code. A roleOccupied response permits a retry after the old connection closes.
 
 ### Offline movement and restart recovery
 
@@ -33,7 +37,8 @@ Every creation requires the full `hide` settings object. Both roles receive it i
 ```json
 {
   "type": "create",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
+  "consent": true,
   "hide": {
     "share": false,
     "initial": 100,

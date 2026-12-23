@@ -55,9 +55,9 @@ async function run() {
   console.log("Compiled server HTTP checks passed");
   const host = await phone();
   let seeker = await phone();
-  host.send("create", { protocolVersion: 2, hide: gameRules });
+  host.send("create", { protocolVersion: 3, consent: true, hide: gameRules });
   const { sessionId, code } = (await host.read("created")).m;
-  seeker.send("join", { protocolVersion: 2, code });
+  seeker.send("join", { protocolVersion: 3, consent: true, code });
   const { token } = (await seeker.read("paired")).m;
   await host.read("paired");
   let h = 1,
@@ -88,11 +88,11 @@ async function run() {
   await map();
   input(host, { action: "headStart", minutes: 0 });
   await map();
+  input(host, { action: "start" });
+  check((await map()).preparing, "waiting for GPS");
   input(host, fixtures.hostGPS.payload);
   await map();
   input(seeker, fixtures.seekerGPS.payload);
-  await map();
-  input(host, { action: "start" });
   check((await map()).status === "playing", "start");
   input(host, { ...fixtures.hostGPS.payload, coordinate: [45.5201, -122.62],
     speedMps: 1, capturedMs: fixtures.hostGPS.payload.capturedMs + 1000 });
@@ -111,7 +111,7 @@ async function run() {
   seeker.socket.terminate();
   await host.read("peerStatus");
   seeker = await phone();
-  seeker.send("resume", { protocolVersion: 2, sessionId, token });
+  seeker.send("resume", { protocolVersion: 3, sessionId, token });
   check((await seeker.read("resumed")).m.nextSeq === s, "resume sequence");
   await host.read("peerStatus");
   await map();

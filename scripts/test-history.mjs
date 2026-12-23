@@ -94,9 +94,9 @@ try {
   });
   const host = phone(),
     friend = phone();
-  sessions.handle(host, { type: "create", protocolVersion: 2, hide: gameRules, name: "First" }, now);
+  sessions.handle(host, { type: "create", protocolVersion: 3, consent: true, hide: gameRules, name: "First" }, now);
   const session = host.session;
-  sessions.handle(friend, { type: "join", protocolVersion: 2, code: session.code, name: "Second" }, now);
+  sessions.handle(friend, { type: "join", protocolVersion: 3, consent: true, code: session.code, name: "Second" }, now);
   const input = (phone, action, extra = {}) => {
     const role = phone === session.host ? "host" : "seeker";
     sessions.handle(

@@ -64,7 +64,8 @@ async function phone() {
     send(type: string, fields = {}) {
       socket.send(JSON.stringify({
         type,
-        ...(["create", "join", "resume"].includes(type) && { protocolVersion: 2 }),
+        ...(["create", "join"].includes(type) && { consent: true }),
+        ...(["create", "join", "resume"].includes(type) && { protocolVersion: 3 }),
         ...(type === "create" && { hide: gameRules }),
         ...fields,
       }));
@@ -117,7 +118,7 @@ async function pair(islands = false) {
   const { h, code, sessionId } = host;
   const j = await phone();
   j.send("join", { code });
-  const base = { type: "paired", sessionId, roundId: 1, nextSeq: 1 };
+  const base = { type: "paired", leaveToken: expect.any(String), sessionId, roundId: 1, nextSeq: 1 };
   expect(await h.read("paired")).toEqual({ ...base, role: "host" });
   const result = await j.read("paired");
   expect(result).toEqual({ ...base, role: "seeker", token: expect.any(String) });
@@ -177,7 +178,7 @@ async function maps(h: Phone, j: Phone) {
   expect(
     Object.keys(b.payload).every((k) =>
       [
-        "hide", "hideResult", "islandMask", "capturedMs", "recovering",
+        "sharing", "preparing", "hide", "hideResult", "islandMask", "capturedMs", "recovering",
         "headStartMinutes", "canEditDuration", "tooFar", "waitingCircle", "headStart",
         "score",
         "accepted",
@@ -246,12 +247,12 @@ test("two games isolate roles, accept only input and reject stale data", async (
 test("hold missing GPS through delays and recover without a phantom crossing", async () => {
   const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
   const { h, j, sessionId } = await pair();
-  h.send("input", frame(sessionId, f.hostGPS.payload));
+  h.send("input", frame(sessionId, { action: "start" }));
+  expect(await maps(h, j)).toMatchObject({ sharing: true, preparing: true });
+  h.send("input", frame(sessionId, f.hostGPS.payload, 2));
   await maps(h, j);
   j.send("input", frame(sessionId, f.seekerGPS.payload));
-  expect(await maps(h, j)).toEqual({ ...f.hostReady.payload, capturedMs: f.hostGPS.payload.capturedMs });
-  h.send("input", frame(sessionId, { action: "start" }, 2));
-  await maps(h, j);
+  expect(await maps(h, j)).toMatchObject({ status: "playing", capturedMs: f.hostGPS.payload.capturedMs });
   h.send("input", frame(sessionId, f.hostGPS.payload, 3));
   await h.error("oldFix");
   time += 3001;
@@ -278,11 +279,11 @@ test("hold missing GPS through delays and recover without a phantom crossing", a
 test("a disconnect preserves the other phone's GPS and round clock", async () => {
   const { default: f } = await import("../docs/fixtures/relay.json", { with: { type: "json" } });
   const { h, j, sessionId, seekerToken } = await pair();
-  h.send("input", frame(sessionId, f.hostGPS.payload));
+  h.send("input", frame(sessionId, { action: "start" }));
+  expect(await maps(h, j)).toMatchObject({ sharing: true, preparing: true });
+  h.send("input", frame(sessionId, f.hostGPS.payload, 2));
   await maps(h, j);
   j.send("input", frame(sessionId, f.seekerGPS.payload));
-  await maps(h, j);
-  h.send("input", frame(sessionId, { action: "start" }, 2));
   await maps(h, j);
   j.socket.terminate();
   await h.read("peerStatus");
@@ -671,7 +672,7 @@ test.each([false, true])("Found permissions, rejection, confirmation and role sw
   h.send("input", frame(sessionId, { action: "confirmFind", findId: id }, 5));
   await h.error("invalidPayload");
   h.send("input", frame(sessionId, { action: "confirmFind", findId: second.id }, 6));
-  expect((await maps(h, j)).status).toBe("complete");
+  expect(await maps(h, j)).toMatchObject({ status: "complete", sharing: true });
   expect(images.size).toBe(0);
   j.send("input", frame(sessionId, { action: "nextRound" }, 3));
   const a = await h.read("state"),
@@ -679,7 +680,7 @@ test.each([false, true])("Found permissions, rejection, confirmation and role sw
   expect(a).toMatchObject({
     role: "seeker",
     roundId: 2,
-    payload: { status: "waiting", accepted: 6 },
+    payload: { status: "waiting", sharing: true, accepted: 6 },
   });
   expect(a.payload).not.toHaveProperty("seeker");
   for (const { payload } of [a, b]) {
@@ -832,9 +833,9 @@ test("paired head start blocks early Found without interrupting scoring", async 
   await maps(h, j);
   j.send("input", frame(sessionId, manual));
   expect((await maps(h, j)).tooFar).toBe(true);
-  j.send("input", frame(sessionId, { action: "manual", point: [-440, -460], ended: true }, 2));
-  expect((await maps(h, j)).tooFar).toBe(false);
   h.send("input", frame(sessionId, { action: "start" }, 3));
+  expect((await maps(h, j)).preparing).toBe(true);
+  j.send("input", frame(sessionId, { action: "manual", point: [-440, -460], ended: true }, 2));
   expect((await maps(h, j)).headStart.seconds).toBe(60);
   const path = url.replace("ws:", "http:").replace("/relay", "/photos/" + sessionId + "/1/find");
   const response = await fetch(path, {
@@ -864,7 +865,7 @@ test("rejects invalid island and Hide settings and accepts valid settings", asyn
 test("old clients cannot create, consume an invite or resume", async () => {
   const h = await phone();
   const j = await phone();
-  for (const protocolVersion of [undefined, 1]) {
+  for (const protocolVersion of [undefined, 1, 2]) {
     h.send("create", { protocolVersion });
     await h.error("updateRequired");
     j.send("resume", { protocolVersion, sessionId: "old", token: "old" });
@@ -876,7 +877,7 @@ test("old clients cannot create, consume an invite or resume", async () => {
   }
   h.send("create");
   const { code } = await h.read("created");
-  for (const protocolVersion of [undefined, 1]) {
+  for (const protocolVersion of [undefined, 1, 2]) {
     j.send("join", { protocolVersion, code });
     await j.error("updateRequired");
   }
@@ -884,4 +885,45 @@ test("old clients cannot create, consume an invite or resume", async () => {
   await j.read("paired");
   await h.read("paired");
   await maps(h, j);
+});
+
+test("consent precedes invite use and only the host can open location sharing", async () => {
+  const h = await phone(), j = await phone();
+  for (const consent of [false, undefined]) {
+    h.send("create", { consent });
+    await h.error("invalidMessage");
+  }
+  h.send("create");
+  const { sessionId, code, token } = await h.read("created");
+  for (const consent of [false, undefined]) {
+    j.send("join", { code, consent });
+    await j.error("invalidMessage");
+  }
+  j.send("join", { code });
+  const { leaveToken } = await h.read("paired");
+  await j.read("paired");
+  const lobby = await maps(h, j);
+  expect(lobby.sharing).toBe(false);
+  for (const key of ["own", "seeker", "center", "waitingCircle"])
+    expect(lobby).not.toHaveProperty(key);
+  for (const action of ["gps", "manual", "area", "track"]) {
+    h.send("input", frame(sessionId, { action }));
+    await h.error("notReady");
+  }
+  j.send("input", frame(sessionId, { action: "start" }));
+  await j.error("unauthorized");
+  h.send("input", frame(sessionId, { action: "start" }));
+  expect(await maps(h, j)).toMatchObject({ sharing: true, preparing: true, status: "waiting" });
+  h.socket.terminate();
+  await j.read("peerStatus");
+  const retry = await phone();
+  retry.send("resume", { sessionId, token: leaveToken });
+  await retry.error("invalidResume");
+  retry.send("cancelGame", { sessionId, token: leaveToken });
+  await j.read("ended");
+  await retry.read("ended");
+  retry.send("cancelGame", { sessionId, token: leaveToken });
+  await retry.read("ended");
+  retry.send("resume", { sessionId, token });
+  await retry.error("invalidResume");
 });

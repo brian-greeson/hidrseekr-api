@@ -17,6 +17,7 @@ test("only paired background devices receive pushes, with local fallback on reje
   expect(error).toHaveBeenCalledWith("unauthorized");
   const session = new Session(host, "123456", 5000, gameRules, push);
   session.paired = true;
+  session.game.sharing = true;
   session.seeker = seeker;
   host.session = seeker.session = session;
   sessions.handle(host, { ...registration, token: "bad" }, 0);

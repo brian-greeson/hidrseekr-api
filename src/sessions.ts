@@ -34,6 +34,7 @@ export class Session {
   seekerMessages = 0;
 
   readonly id = randomUUID();
+  readonly leaveToken = token();
   readonly tokens = { host: token(), seeker: token() };
   seeker?: Client;
   paired = false;
@@ -102,10 +103,12 @@ export class Session {
   private events = new GameEvents();
 
   publish(now: number, force = false) {
-    if (!this.paired) return;
+    if (!this.paired || this.ended) return;
     this.game.tick(now);
+    if (this.host?.open && this.seeker?.open) this.game.startIfReady(now);
     const g = this.game;
     const key = JSON.stringify([
+      g.sharing,
       g.roundId,
       g.status,
       g.engine.phase,
@@ -141,6 +144,10 @@ export class Session {
       (role, msg) => {
         const client = this[role];
         if (!client) return;
+        if (!g.sharing && msg.type === "state" && record(msg.payload)) {
+          const { center, own, seeker, waitingCircle, ...lobby } = msg.payload;
+          return client.send({ ...msg, payload: lobby });
+        }
         if (msg.type !== "state" || !body || !this.push || !client.alerts?.background)
           return client.send(msg);
         client.send({ ...msg, pushed: true });
@@ -196,6 +203,12 @@ export class Sessions {
       s.recoveryStore = this.recovery;
       if (archive) {
         void this.commit(s, archive);
+        continue;
+      }
+      // Legacy records have no evidence that both players agreed.
+      if (!row.leaveToken || typeof row.game.sharing !== "boolean") {
+        this.clearPhotos(s);
+        await this.recovery.remove(s.id);
         continue;
       }
       s.deadline ??= at + absenceMs;
@@ -265,7 +278,7 @@ export class Sessions {
   private codes = new Map<string, Session>();
   private attempts = new Map<string, number[]>();
 
-  private end(s: Session, reason: string, byAdmin = false) {
+  private end(s: Session, reason: string, byAdmin = false, leaving?: Client) {
     if (s.started !== undefined) {
       const ended = reason === "timeout" && s.deadline !== undefined ? s.deadline : this.now();
       s.game.tick(ended);
@@ -288,14 +301,17 @@ export class Sessions {
       if (!c) continue;
       delete c.session;
       const me = s.game.scoring.player(c === s.host ? "host" : "seeker");
-      s.afterSave(() => {
+      const notify = () => {
         c.send({
           type: "ended",
           reason,
           ...(reason === "finished" && { score: { ...s.game.board, me } }),
         });
         c.socket.close(1000);
-      });
+      };
+      // Stop the peer immediately. Acknowledge Leave once closure is durable.
+      if (c === leaving) s.afterSave(notify);
+      else notify();
     }
   }
 
@@ -335,7 +351,7 @@ export class Sessions {
     const s = c.session;
     if (
       (m.type === "create" || m.type === "join" || m.type === "resume") &&
-      m.protocolVersion !== 2
+      m.protocolVersion !== 3
     )
       return c.error("updateRequired");
     switch (m.type) {
@@ -356,10 +372,19 @@ export class Sessions {
         if (!fields(m, "nonce") || typeof m.nonce !== "string" || m.nonce.length > 64)
           return c.error("invalidMessage");
         return c.send({ type: "pong", nonce: m.nonce });
+      case "cancelGame": {
+        if (s || !fields(m, "sessionId", "token") || typeof m.sessionId !== "string" ||
+          typeof m.token !== "string") return c.error("invalidMessage");
+        const target = this.sessions.get(m.sessionId);
+        const acknowledge = () => c.send({ type: "ended", reason: "left", sessionId: m.sessionId });
+        if (target?.leaveToken !== m.token) return acknowledge();
+        this.end(target, "left");
+        return target.afterSave(acknowledge);
+      }
       case "leave":
         if (!fields(m)) return c.error("invalidMessage");
         if (!s) return c.error("unauthorized");
-        return this.end(s, "left");
+        return this.end(s, "left", false, c);
       case "resume": {
         if (s) return c.error("busy");
         if (
@@ -384,7 +409,7 @@ export class Sessions {
         target.checkpoint(now);
         c.session = target;
         target.afterSave(() =>
-          c.send({
+          !target.ended && c.send({
             type: "resumed",
             ...(this.push && { supportsAlerts: true }),
             role,
@@ -402,7 +427,7 @@ export class Sessions {
         const keys = ["name", "hide", "islands"].filter((key) => key in m);
         if (
           !name ||
-          !fields(m, "protocolVersion", ...keys) ||
+          m.consent !== true || !fields(m, "protocolVersion", "consent", ...keys) ||
           !validHide(m.hide) ||
           ("islands" in m && !validIslands(m.islands))
         )
@@ -435,7 +460,7 @@ export class Sessions {
         const name = playerName(m, 2);
         if (
           !name ||
-          !(fields(m, "protocolVersion", "code") || fields(m, "protocolVersion", "code", "name")) ||
+          m.consent !== true || !fields(m, "protocolVersion", "consent", "code", ...("name" in m ? ["name"] : [])) ||
           typeof m.code !== "string" ||
           !/^\d{6}$/.test(m.code)
         )
@@ -452,6 +477,7 @@ export class Sessions {
         const pair = {
           ...(this.push && { supportsAlerts: true }),
           type: "paired",
+          leaveToken: target.leaveToken,
           sessionId: target.id,
           roundId: 1,
           nextSeq: 1,
@@ -459,6 +485,7 @@ export class Sessions {
         const host = target.host;
         target.checkpoint(now);
         target.afterSave(() => {
+          if (target.ended) return;
           host.send({ ...pair, role: "host" });
           c.send({ ...pair, role: "seeker", token: target.tokens.seeker });
         });
@@ -487,6 +514,9 @@ export class Sessions {
         )
           return c.error("peerOffline");
         const role = c === s.host ? "host" : "seeker";
+        if (!s.game.sharing && record(m.payload) &&
+          !["source", "headStart", "start", "invalid", "speed"].includes(String(m.payload.action)))
+          return c.error("notReady");
         const round = s.game.roundId;
         const player = s.game.scoring.player(role);
         const error = s.game.accept(role, m, now, c.transit);

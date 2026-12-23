@@ -6,6 +6,7 @@ import { full } from '../src/geometry.js';
 
 function setup() {
   const game = new Game(gameRules);
+  game.sharing = true; // Exercise subsequent round positioning.
   const send = (role: 'host' | 'seeker', payload: Message, now = 0) =>
     game.accept(
       role,
@@ -155,6 +156,7 @@ test('zero skips the timer and delayed release spends only the remainder in Chas
 
 test('waiting circle follows only the seeker GPS fix and freezes at start', () => {
   const game = new Game(gameRules);
+  game.sharing = true; // Exercise subsequent round positioning.
   const send = (role: 'host' | 'seeker', payload: Message, now: number) =>
     expect(game.accept(role, {
       type: 'input', sessionId: 'test', roundId: 1, seq: game.next[role], payload,

@@ -404,12 +404,31 @@ export class Game {
       g[role] = point;
     }
   }
+  // Only the first host start can precede GPS readiness.
+  sharing = false;
+  preparing = false;
+  startIfReady(now: number) {
+    if (!this.preparing || this.status !== "waiting" || !this.ready || this.close || this.tooFar)
+      return;
+    if (Object.values(this.players).some(p => p.holding || p.disconnected)) return;
+    this.beginRound(now);
+  }
+  private beginRound(now: number) {
+    this.preparing = false;
+    this.durationLocked = true;
+    if (this.headStartMinutes)
+      this.headStart = new HeadStart([...this.engine.seeker], this.headStartMinutes * 60000);
+    this.chooseCenter = false;
+    this.scoring.start(now);
+    this.play(now);
+  }
   private input(role: Role, p: Message, now: number, transit: number) {
     const player = this.players[role],
       g = this.engine;
     const fields = (...keys: string[]) => exact(p, "action", ...keys);
     const bad = "invalidPayload";
-    if (this.status === "complete") {
+    if (this.status === "complete" && !(this.sharing &&
+      ["gps", "manual", "invalid", "source"].includes(String(p.action)))) {
       if (p.action === "endGame" && fields())
         return this.scoring.player(role) === 1 ? undefined : "unauthorized";
       return p.action === "nextRound" && fields() ? undefined : "wrongRound";
@@ -598,15 +617,16 @@ export class Game {
         this.headStartMinutes = p.minutes;
         return;
       case "start":
-        if (!fields() || this.status !== "waiting" || !this.ready) return "notReady";
+        if (!fields() || this.status !== "waiting" || this.preparing) return "notReady";
+        if (!this.sharing) {
+          this.sharing = this.preparing = this.durationLocked = true;
+          this.startIfReady(now);
+          return;
+        }
+        if (!this.ready) return "notReady";
         if (this.close) return "tooClose";
         if (this.tooFar) return "tooFar";
-        this.durationLocked = true;
-        if (this.headStartMinutes)
-          this.headStart = new HeadStart([...g.seeker], this.headStartMinutes * 60000);
-        this.chooseCenter = false;
-        this.scoring.start(now);
-        this.play(now);
+        this.beginRound(now);
         return;
       case "reset":
         if (!fields()) return bad;
@@ -619,6 +639,8 @@ export class Game {
   private common() {
     const g = this.engine;
     return {
+      sharing: this.sharing,
+      preparing: this.preparing,
       center: this.center,
       sideM: half * 2,
       hide: g.hide,

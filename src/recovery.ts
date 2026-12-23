@@ -16,6 +16,7 @@ export function snapshot(s: Session, at: number, archive?: Summary) {
   const { id, tokens, game, started, photos, hostMessages, seekerMessages, deadline, revision } = s;
   return serialize({
     version: 1,
+    leaveToken: s.leaveToken,
     revision,
     id,
     at,
@@ -34,6 +35,7 @@ export function decode(bytes: Buffer) {
     Session,
     | "id"
     | "revision"
+    | "leaveToken"
     | "tokens"
     | "game"
     | "started"
