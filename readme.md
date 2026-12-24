@@ -4,15 +4,29 @@ This TypeScript and Express service provides health checks and a two-phone game 
 
 Use Node 25.9.0 from `.nvmrc`. Run `npm ci` and `npm run dev`. The default port is 3000. Optionally set `PORT` in the environment or copy `.env.example` to `.env` for development.
 
-Run `curl http://localhost:3000/up`. `GET /up` returns HTTP 200 with `{"ok":true}`. Other paths return a JSON 404.
+Run `curl http://localhost:3000/up`. `GET /up` returns HTTP 200 with `{"ok":true}`. Use the [relay contract](docs/RELAY.md) for messages, recovery and role visibility. See [player and device tests](https://github.com/brian-greeson/hidrseekr-ios/blob/main/docs/TWO_PHONE_TEST_PLAN.md) for app behavior.
+
+| Endpoint | Behavior |
+| --- | --- |
+| GET `/.well-known/apple-app-site-association` | Associates invitation links with the iOS app. |
+| GET `/join/:code` | Returns an invitation page for six digits without consuming the code. The relay checks validity on join. |
+| WebSocket `/relay` | Handles pairing, player input and game state. Use WSS outside local simulation. |
+| GET and PUT `/photos/:session/:round/:id` | The photo router checks role credentials and round access. Transfers require private storage. |
+| `/admin` | The admin router serves the UI. Data and actions require configured sign-in. |
+
+[The HTTP app](src/app.ts) mounts the photo and admin routers when supplied. [The relay](src/relay.ts) supplies both. Unmatched HTTP requests reach the JSON 404 handler.
 
 Run `npm run typecheck`, `npm test` and `npm run build`. Use `npm start` to run the compiled server.
+
+## Server architecture
+
+[relay.ts](src/relay.ts) handles sockets and routes. [sessions.ts](src/sessions.ts) pairs players, binds roles and coordinates saves. [game.ts](src/game.ts) validates input, advances time and builds role-specific views. [engine.ts](src/engine.ts), [geometry.ts](src/geometry.ts), [islands.ts](src/islands.ts) and [questions.ts](src/questions.ts) apply the rules. [Recovery](src/recovery.ts) restores checkpoints. [History](src/history.ts) saves completed results.
 
 ## DigitalOcean App Platform
 
 Deploy the API repository as a web service using the [Node.js buildpack](https://docs.digitalocean.com/products/app-platform/reference/buildpacks/nodejs/). Build with `npm run build` and run with `npm start`. Keep development dependencies available during compilation.
 
-Set the HTTP port and `PORT` to the same value, for example `8080`. Set the HTTP health check path to `/up`. Verify the public HTTPS endpoint returns `{"ok":true}` after deployment.
+Set the HTTP port and `PORT` to the same value, for example `8080`. Set the HTTP health check path to `/up`. Confirm the intended commit is active in App Platform before checking the service. Verify the public HTTPS endpoint returns `{"ok":true}` after deployment.
 
 Use one instance and one process for the in-memory game engine. Both phones and the relay need the recovery update together.
 
@@ -34,10 +48,11 @@ Open **Admin → Cache** to review Valkey snapshots. A completed snapshot become
 
 Review the oldest 50 eligible games and confirm **Clear** to remove those full snapshots and their revision entries. If the selection changes, refresh and review it again. Each removal atomically preserves the pending score summary and photo cleanup keys in the separate `:archives` hash. The relay continues retrying after a restart and removes the compact job when PostgreSQL confirms the archive. The awaiting count includes both full and compact pending jobs. Investigate PostgreSQL availability if that count stays high. PostgreSQL history has no expiration under this policy.
 
-The [two-phone field test](../TWO_PHONE_TEST_PLAN.md) covers paired play. See the [game protocol and Swift fixtures](docs/RELAY.md). Run `npm run smoke` for the local two-client check.
+## Testing
 
-See the [Phase 1 API implementation plan](docs/PHASE_1_API_IMPLEMENTATION_PLAN.md) and [implementation agent prompt](docs/PHASE_1_API_AGENT_PROMPT.md).
+Run `npm run smoke` for a local two-client game. Use [relay tests](test/relay.test.ts) for protocol and consent, [recovery tests](test/recovery.test.ts) with a dedicated test Valkey for restart behavior and `npm run test:history` for disposable PostgreSQL checks. Keep the [wire fixtures](docs/fixtures/relay.json) aligned with the [Swift decoder tests](https://github.com/brian-greeson/hidrseekr-ios/blob/main/HidrSeekrTests/RelayTests.swift).
 
+See [location and access checks](docs/PRIVACY.md) before enabling a public environment.
 
 ## Admin
 
@@ -58,7 +73,7 @@ For local setup, set `DATABASE_URL` in the environment or the ignored local `.en
 
 DigitalOcean runs the [migrate job](config/migrate-job.json) before deploying the web service. This file is the component definition, not a full app spec. Keep the job on the same branch as the API, with the same managed PostgreSQL URL and CA bindings. A failure stops the rollout. Inspect the job log and resolve the cause before retrying. The job needs table creation and ownership rights. Use additive changes compatible with the currently running API, and remove old columns only in a later release.
 
-The runner serializes upgrades with a PostgreSQL advisory lock and checks the journal against `public.__hidrseekr_migrations`. The [database baseline](docs/DATABASE_BASELINE_PLAN.md) starts with `0000_initial.sql`. The application tables are `users`, `user_identities`, `user_profiles`, `games`, `game_players` and `rounds`. Account sign-in is a separate feature. Current games use guest player numbers in saved history. Live names still appear on the scorecard.
+The runner serializes upgrades with a PostgreSQL advisory lock and checks the journal against `public.__hidrseekr_migrations`. The [database baseline](drizzle/0000_initial.sql) defines the initial schema. Server startup restores games but never runs migrations. The application tables are `users`, `user_identities`, `user_profiles`, `games`, `game_players` and `rounds`. Account sign-in is a separate feature. Current games use guest player numbers in saved history. Live names still appear on the scorecard. Guest profile references are null. Player numbers persist through swaps. Round hiders reference players in the same game. The disposable history test covers profile renames, multiple identities, guest history and rollback.
 
 At game end the server saves the game, per-player messages and totals, and each started round in one transaction. Round durations use credited milliseconds. Confirmed finds end at photo receipt. Interrupted rounds preserve the last score. Admin shows Games, Players and Rounds. No coordinates, trails, outlines or credentials are archived. Live play continues when optional storage is unavailable. Run `npm run test:history` with initdb and pg_ctl installed for a disposable cluster test. It ignores the configured database.
 

@@ -1,7 +1,7 @@
 {
   "name": "hidrseekr-api",
   "version": "1.0.0",
-  "description": "HidrSeekr API scaffold",
+  "description": "Two-player HidrSeekr game relay with photo sharing, restart recovery and score history",
   "main": "dist/src/index.js",
   "engines": {
     "node": "25.9.0"
