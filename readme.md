@@ -2,7 +2,7 @@
 
 This TypeScript and Express service provides health checks and a two-phone game server at `/relay`. Players pair without accounts. The relay runs games in memory, saves restart checkpoints to Valkey and writes completed history to PostgreSQL.
 
-Use Node 25.9.0 from `.nvmrc`. Run `npm ci` and `npm run dev`. The default port is 3000. Optionally set `PORT` in the environment or copy `.env.example` to `.env` for development.
+Use Node 25.9.0 with nvm or mise. Keep `.nvmrc`, `mise.toml` and `package.json` in sync. Run `npm ci` and `npm run dev`. The default port is 3000. Optionally set `PORT` in the environment or copy `.env.example` to `.env` for development.
 
 Run `curl http://localhost:3000/up`. `GET /up` returns HTTP 200 with `{"ok":true}`. Use the [relay contract](docs/RELAY.md) for messages, recovery and role visibility. See [player and device tests](https://github.com/brian-greeson/hidrseekr-ios/blob/main/docs/TWO_PHONE_TEST_PLAN.md) for app behavior.
 
