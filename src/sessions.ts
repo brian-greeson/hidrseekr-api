@@ -1,13 +1,15 @@
-import { Recovery, absenceMs, snapshot } from "./recovery.js";
+import { type CleanupRun, type PendingArchive, Recovery, absenceMs, snapshot } from "./recovery.js";
 import { Islands, validIslands } from "./islands.js";
 import { validHide, type HideRules } from "./hide.js";
 import { GameEvents, type Push } from "./alerts.js";
 import { discard, type PhotoStore } from "./photos.js";
-import { randomBytes, randomInt, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { Client } from "./relay.js";
 
 import { playerName, type RoundResult } from "./scoring.js";
 import { Game, exact, record, type Message } from "./game.js";
+const dayMs = 86400000;
+type ArchiveEntry = PendingArchive & { revision?: number };
 const inviteLifetimeMs = 10 * 60 * 1000;
 
 function fields(m: Message, ...keys: string[]) {
@@ -192,6 +194,7 @@ export class Sessions {
   }
   async restore() {
     if (!this.recovery) return;
+    for (const archive of await this.recovery.loadArchives()) void this.commit(archive);
     for (const row of await this.recovery.load()) {
       const { version, at, archive, ...fields } = row;
       const s = Object.assign(
@@ -202,7 +205,7 @@ export class Sessions {
       s.paired = true;
       s.recoveryStore = this.recovery;
       if (archive) {
-        void this.commit(s, archive);
+        void this.queueArchive(s, archive);
         continue;
       }
       // Legacy records have no evidence that both players agreed.
@@ -218,20 +221,120 @@ export class Sessions {
       this.sessions.set(s.id, s);
     }
     this.expire(this.now());
+    try {
+      this.lastCleanup = await this.recovery.lastCleanup();
+    } catch {
+      console.warn("Previous cleanup status unavailable");
+    }
+    this.nextCleanup = this.lastCleanup ? this.nextRun(this.lastCleanup) : this.now();
   }
-  private async commit(s: Session, summary: Summary) {
+
+  // Only terminal checkpoints enter this list. A live or resumable game is never eligible.
+  private pendingArchives = new Map<string, ArchiveEntry>();
+
+  private queueArchive(s: Session, summary: Summary) {
+    return this.commit({ summary, photoKeys: [...s.photos.values()], revision: s.revision });
+  }
+
+  private async commit(entry: ArchiveEntry) {
+    const { summary, photoKeys } = entry;
+    if (this.recovery) this.pendingArchives.set(summary.id, entry);
     while (!this.closed) {
       try {
         const saved = await this.archive?.(summary);
         if (!this.recovery || saved === true) {
-          this.clearPhotos(s);
-          await this.recovery?.remove(s.id);
+          await this.recovery?.remove(summary.id);
+          this.pendingArchives.delete(summary.id);
+          if (this.store) for (const key of photoKeys) void discard(this.store, key);
           return;
         }
       } catch {
         console.error("Archive pending retry");
       }
       await new Promise((resolve) => setTimeout(resolve, 5000).unref());
+    }
+  }
+
+  private lastCleanup: CleanupRun | undefined;
+  private nextCleanup = Infinity;
+  private cleaning = false;
+
+  private nextRun(run: CleanupRun) {
+    return run.failed ? run.at + 3600000 : (Math.floor(run.at / dayMs) + 1) * dayMs;
+  }
+
+  private staleBatch() {
+    const cutoff = this.now() - 30 * dayMs;
+    const stale = [...this.pendingArchives.values()]
+      .filter((entry) => entry.revision !== undefined && entry.summary.ended < cutoff)
+      .sort((a, b) => a.summary.ended - b.summary.ended || a.summary.id.localeCompare(b.summary.id));
+    const batch = stale.slice(0, 50);
+    const preview = createHash("sha256")
+      .update(JSON.stringify(batch.map(({ summary, revision }) => [summary.id, revision])))
+      .digest("hex");
+    return { cutoff, batch, preview, stale };
+  }
+
+  async cacheStatus() {
+    if (!this.recovery) return { configured: false };
+    const snapshots = await this.recovery.snapshotCount();
+    const { cutoff, batch, preview, stale } = this.staleBatch();
+    return {
+      configured: true, snapshots, cutoff, stale: stale.length, preview,
+      lastCleanup: this.lastCleanup,
+      nextCleanup: this.nextCleanup,
+      cleaning: this.cleaning,
+      pending: this.pendingArchives.size,
+      games: batch.map(({ summary }) => ({ id: summary.id, ended: summary.ended })),
+    };
+  }
+
+  private async compact(entry: ArchiveEntry) {
+    if (entry.revision === undefined || !this.recovery) return false;
+    if (!(await this.recovery.compact(entry, entry.revision))) return false;
+    delete entry.revision;
+    return true;
+  }
+
+  async clearStale(preview: string) {
+    if (!this.recovery || this.cleaning) return;
+    const current = this.staleBatch();
+    if (current.preview !== preview) return;
+    this.cleaning = true;
+    try {
+      let cleared = 0;
+      for (const entry of current.batch) if (await this.compact(entry)) cleared++;
+      return { cleared };
+    } finally {
+      this.cleaning = false;
+    }
+  }
+
+  // The relay has one writer. Take a fixed selection so new arrivals wait for the next run.
+  private async dailyCleanup() {
+    if (!this.recovery || this.cleaning || this.closed) return;
+    this.cleaning = true;
+    const run: CleanupRun = { at: this.now(), cleared: 0, failed: false };
+    try {
+      for (const entry of this.staleBatch().stale) {
+        if (this.closed) return;
+        if (await this.compact(entry)) run.cleared++;
+      }
+    } catch {
+      run.failed = true;
+      console.error("Valkey cleanup interrupted. Retrying in one hour.");
+    } finally {
+      if (!this.closed) {
+        run.at = this.now();
+        try {
+          await this.recovery.recordCleanup(run);
+        } catch {
+          console.warn("Could not persist Valkey cleanup status");
+        }
+        this.lastCleanup = run;
+        this.nextCleanup = this.nextRun(run);
+      }
+      this.cleaning = false;
     }
   }
 
@@ -293,7 +396,7 @@ export class Sessions {
       };
       s.checkpoint(ended, true, summary);
       s.ended = true;
-      s.afterSave(() => void this.commit(s, summary));
+      s.afterSave(() => void this.queueArchive(s, summary));
     } else this.clearPhotos(s);
     this.sessions.delete(s.id);
     if (!s.paired) this.codes.delete(s.code);
@@ -333,6 +436,7 @@ export class Sessions {
 
   tick(now: number) {
     for (const s of this.sessions.values()) s.publish(now);
+    if (now >= this.nextCleanup && !this.cleaning) void this.dailyCleanup();
   }
 
   expire(now: number) {

@@ -24,6 +24,16 @@ When configured, the relay loads saved games before listening. A failed initial 
 
 Completed games remain pending in Valkey until PostgreSQL confirms the entire archive. A retry checks an existing game and its player and round rows before cleanup. Missing PostgreSQL configuration leaves completed games awaiting archive. Check logs for failed writes and monitor Valkey memory. Run `TEST_VALKEY_URL=redis://127.0.0.1:6379 npm test` to include restart and archive retry tests with a unique key prefix.
 
+#### Game cache cleanup
+
+When Valkey is configured, the single relay process clears stale snapshots daily at midnight UTC. It also catches up after startup if there is no successful run for the current UTC day. An interrupted run retries after an hour. The relay saves the last automatic run time, cleared count and failure status in `:cleanup`. Admin shows the last result and next scheduled run in your local time. Manual cleanup leaves the schedule unchanged. Both paths use the same age check and atomic archive preservation.
+
+#### Manual cache cleanup
+
+Open **Admin → Cache** to review Valkey snapshots. A completed snapshot becomes stale strictly more than 30 days after the game ended. Refresh recalculates eligibility. Active and resumable games are protected. Successfully archived games normally disappear from the cache immediately.
+
+Review the oldest 50 eligible games and confirm **Clear** to remove those full snapshots and their revision entries. If the selection changes, refresh and review it again. Each removal atomically preserves the pending score summary and photo cleanup keys in the separate `:archives` hash. The relay continues retrying after a restart and removes the compact job when PostgreSQL confirms the archive. The awaiting count includes both full and compact pending jobs. Investigate PostgreSQL availability if that count stays high. PostgreSQL history has no expiration under this policy.
+
 The [two-phone field test](../TWO_PHONE_TEST_PLAN.md) covers paired play. See the [game protocol and Swift fixtures](docs/RELAY.md). Run `npm run smoke` for the local two-client check.
 
 See the [Phase 1 API implementation plan](docs/PHASE_1_API_IMPLEMENTATION_PLAN.md) and [implementation agent prompt](docs/PHASE_1_API_AGENT_PROMPT.md).

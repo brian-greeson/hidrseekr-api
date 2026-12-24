@@ -59,6 +59,9 @@ export function decode(bytes: Buffer) {
   return data;
 }
 
+export type CleanupRun = { at: number; cleared: number; failed: boolean };
+export type PendingArchive = { summary: Summary; photoKeys: string[] };
+
 export class Recovery {
   private db: Redis;
   constructor(
@@ -94,11 +97,54 @@ export class Recovery {
     );
     if (!ok) throw Error("Stale session writer");
   }
+  async lastCleanup(): Promise<CleanupRun | undefined> {
+    const text = await this.db.get(this.key + ":cleanup");
+    if (!text) return;
+    const run = JSON.parse(text);
+    if (Number.isFinite(run?.at) && Number.isSafeInteger(run.cleared) && typeof run.failed === "boolean")
+      return run;
+  }
+
+  async recordCleanup(run: CleanupRun) {
+    await this.db.set(this.key + ":cleanup", JSON.stringify(run));
+  }
+
+  async snapshotCount() {
+    return this.db.hlen(this.key);
+  }
+
+  async loadArchives() {
+    const rows = await this.db.hgetallBuffer(this.key + ":archives");
+    return Object.values(rows).map((bytes) => deserialize(bytes) as PendingArchive);
+  }
+
+  // Never recreate an archive that finished while the administrator was reviewing it.
+  async compact(archive: PendingArchive, revision: number) {
+    const moved = await this.db.eval(
+      `
+      if redis.call('HGET', KEYS[2], ARGV[1]) ~= ARGV[2] then return 0 end
+      if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then return 0 end
+      redis.call('HSET', KEYS[3], ARGV[1], ARGV[3])
+      redis.call('HDEL', KEYS[1], ARGV[1])
+      redis.call('HDEL', KEYS[2], ARGV[1])
+      return 1`,
+      3,
+      this.key,
+      this.key + ":revision",
+      this.key + ":archives",
+      archive.summary.id,
+      revision,
+      serialize({ summary: archive.summary, photoKeys: archive.photoKeys }),
+    );
+    return moved === 1;
+  }
+
   async remove(id: string) {
     await this.db
       .multi()
       .hdel(this.key, id)
       .hdel(this.key + ":revision", id)
+      .hdel(this.key + ":archives", id)
       .exec();
   }
   close() {

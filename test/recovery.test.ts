@@ -282,3 +282,127 @@ test("a completed round still exchanges live fixes without changing scores", () 
   input(seeker.client, 4, { ...fix, capturedMs: 4000 });
   expect(seeker.messages.at(-1)).toMatchObject({ type: "error", code: "unauthorized" });
 });
+
+test.runIf(process.env.TEST_VALKEY_URL)(
+  "manual cleanup protects active games and the 30-day boundary, then retries compact archives after restart",
+  async () => {
+    const key = "hidrseekr:test:" + randomUUID();
+    const connect = () => new Recovery(process.env.TEST_VALKEY_URL!, key);
+    let store = connect();
+    let now = 1000;
+    let sessions = new Sessions(() => now, async () => false, undefined, undefined, store);
+    const first = pair(sessions).game;
+    first.photos.set("test", "synthetic-photo");
+    const recent = pair(sessions).game;
+    const active = pair(sessions).game;
+    try {
+      sessions.stop(first.id);
+      now++;
+      sessions.stop(recent.id);
+      await vi.waitFor(async () =>
+        expect(await sessions.cacheStatus()).toMatchObject({ snapshots: 3, pending: 2 }),
+      );
+      now += 30 * 86400000 - 1;
+      expect(await sessions.cacheStatus()).toMatchObject({ stale: 0 });
+      now++;
+      const view = await sessions.cacheStatus();
+      if (!view.configured || !view.preview) throw Error("Missing cache preview");
+      expect(view).toMatchObject({ stale: 1, games: [{ id: first.id, ended: 1000 }] });
+      expect(JSON.stringify(view)).not.toContain(first.leaveToken);
+      expect(await sessions.clearStale("outdated")).toBeUndefined();
+      expect(await store.compact({ summary: (await store.load()).find(r => r.id === first.id)!.archive!, photoKeys: [] }, first.revision + 1)).toBe(false);
+      expect(await sessions.clearStale(view.preview)).toEqual({ cleared: 1 });
+      expect(await sessions.clearStale(view.preview)).toBeUndefined();
+      expect(await sessions.cacheStatus()).toMatchObject({ stale: 0, snapshots: 2, pending: 2 });
+      expect((await store.load()).map((r) => r.id).sort()).toEqual([recent.id, active.id].sort());
+      const [job] = await store.loadArchives();
+      expect(Object.keys(job!).sort()).toEqual(["photoKeys", "summary"]);
+      expect(job!.photoKeys).toEqual(["synthetic-photo"]);
+      expect(job!.summary.id).toBe(first.id);
+      sessions.close();
+      store = connect();
+      const saved: string[] = [];
+      const remove = vi.fn(async (_key: string) => {});
+      sessions = new Sessions(() => now, async (s) => {
+        saved.push(s.id);
+        return true;
+      }, { remove, put: async () => {}, get: async () => Buffer.alloc(0) }, undefined, store);
+      await sessions.restore();
+      await vi.waitFor(async () => expect(await store.loadArchives()).toEqual([]));
+      expect(saved).toContain(first.id);
+      expect(remove).toHaveBeenCalledWith("synthetic-photo");
+    } finally {
+      for (const game of [first, recent, active]) await store.remove(game.id);
+      sessions.close();
+    }
+  },
+);
+
+test.runIf(process.env.TEST_VALKEY_URL)(
+  "daily cleanup catches up, survives restarts, runs at UTC midnight and retries without overlapping manual cleanup",
+  async () => {
+    const { Redis } = await import("ioredis");
+    const url = process.env.TEST_VALKEY_URL!;
+    const key = "hidrseekr:test:" + randomUUID();
+    const day = 86400000;
+    let now = 40 * day + 1000;
+    let store = new Recovery(url, key);
+    const create = () => new Sessions(() => now, async () => false, undefined, undefined, store);
+    let sessions = create();
+    const seed = async (ended: number) => {
+      const s = new Session(undefined, "", 0, rules);
+      s.revision = 1;
+      await store.write(s.id, 1, snapshot(s, ended, {
+        id: s.id, started: ended - 1, ended, rounds: [], players: [],
+        hostMessages: 1, seekerMessages: 1, reason: "left",
+      }));
+    };
+    try {
+      for (let i = 0; i < 51; i++) await seed(now - 31 * day);
+      await seed(now - 30 * day);
+      await sessions.restore();
+      const before = await sessions.cacheStatus();
+      expect(before).toMatchObject({ stale: 51, games: expect.any(Array) });
+      expect(before.games).toHaveLength(50);
+      sessions.tick(now);
+      sessions.tick(now);
+      expect(await sessions.clearStale(before.preview!)).toBeUndefined();
+      await vi.waitFor(async () => expect(await sessions.cacheStatus()).toMatchObject({
+        snapshots: 1, stale: 0, pending: 52, cleaning: false,
+        lastCleanup: { at: now, cleared: 51, failed: false }, nextCleanup: 41 * day,
+      }));
+      expect(await store.loadArchives()).toHaveLength(51);
+      sessions.close();
+      now++;
+      store = new Recovery(url, key);
+      sessions = create();
+      await sessions.restore();
+      sessions.tick(now);
+      expect(await sessions.cacheStatus()).toMatchObject({
+        stale: 1, cleaning: false, lastCleanup: { cleared: 51 },
+      });
+      const compact = vi.spyOn(store, "compact").mockRejectedValueOnce(Error("interrupted"));
+      now = 41 * day;
+      sessions.tick(now);
+      await vi.waitFor(async () => expect(await sessions.cacheStatus()).toMatchObject({
+        stale: 1, lastCleanup: { failed: true, cleared: 0 }, nextCleanup: now + 3600000,
+      }));
+      sessions.tick(now + 3599999);
+      expect(compact).toHaveBeenCalledTimes(1);
+      now += 3600000;
+      sessions.tick(now);
+      await vi.waitFor(async () => expect(await sessions.cacheStatus()).toMatchObject({
+        stale: 0, lastCleanup: { failed: false, cleared: 1 }, nextCleanup: 42 * day,
+      }));
+      expect(await store.loadArchives()).toHaveLength(52);
+    } finally {
+      sessions.close();
+      const db = new Redis(url);
+      try {
+        await db.del(key, key + ":revision", key + ":archives", key + ":cleanup");
+      } finally {
+        db.disconnect();
+      }
+    }
+  },
+);

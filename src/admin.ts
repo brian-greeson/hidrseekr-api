@@ -95,6 +95,15 @@ export function adminRouter(
     client.socket.close(1008, "disconnected");
     res.sendStatus(204);
   });
+  router.get("/cache", async (_req, res) => {
+    res.json(await sessions.cacheStatus());
+  });
+  router.post("/cache/clear", async (req, res) => {
+    if (typeof req.body?.preview !== "string") return res.sendStatus(400);
+    const result = await sessions.clearStale(req.body.preview);
+    if (!result) return res.sendStatus(409);
+    res.json(result);
+  });
   router.get("/database", async (req, res) => {
     const page = Number(req.query.page ?? 0);
     if (!Number.isInteger(page) || page < 0 || page > 100000) return res.sendStatus(400);

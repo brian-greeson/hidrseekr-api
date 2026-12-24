@@ -6,6 +6,7 @@ const titles = {
   games: "Games",
   clients: "Players & clients",
   database: "Database",
+  cache: "Game cache",
 };
 const icons = {
   games: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -39,6 +40,7 @@ const action = (kind, id, label) =>
 const badge = (status) => `<span class="badge ${status}">${status}</span>`;
 let revision = 0,
   pendingPath,
+  pendingBody,
   loading = false,
   lastHtml = "";
 function gate() {
@@ -66,6 +68,11 @@ async function api(path, body) {
     throw Error(path === "login" ? "Incorrect password." : "Sign in again.");
   }
   if (response.status === 429) throw Error("Too many attempts. Try again in one minute.");
+  if (path.startsWith("cache") && !response.ok) {
+    throw Error(response.status === 409
+      ? "The selection changed. Refresh the cache before clearing."
+      : "Could not verify cache status. Check Valkey and refresh before retrying.");
+  }
   if (response.status === 503) throw Error("Set ADMIN_PASSWORD on the server to enable sign-in.");
   if (response.status === 404) throw Error("This game or client is no longer active.");
   if (response.status === 409) throw Error("Database state changed. Refresh and check again.");
@@ -258,6 +265,32 @@ function database(d, kind, page) {
       : "")
   );
 }
+function cache(d) {
+  if (!d.configured) return empty("Cache not configured", "This relay is running without Valkey.");
+  const count = d.games.length;
+  const last = d.lastCleanup;
+  const status = last
+    ? `${esc(date(last.at))} · ${last.cleared} cleared${last.failed ? " · Interrupted" : ""}`
+    : "No run recorded yet";
+  const next = d.cleaning ? "Cleanup in progress. Refresh for results." : esc(date(d.nextCleanup));
+  const schedule = panel("Daily cleanup", "<small>00:00 UTC</small>",
+    `<div class="pad"><dl><dt>Last automatic run</dt><dd>${status}</dd>
+      <dt>${last?.failed ? "Next retry" : "Next run"}</dt><dd>${next}</dd></dl></div>`);
+  const button = count && !d.cleaning
+    ? action("clear", d.preview, "Clear " + count + " stale " + (count === 1 ? "game" : "games"))
+    : "";
+  const rows = count
+    ? table(["Game", "Ended", "Status"], d.games.map((g) => [short(g.id), esc(date(g.ended)), badge("stale")]))
+    : empty("No stale games", "There are no completed snapshots older than 30 days.");
+  return '<div class="cache-view">' + panel("Valkey", "", table(
+    ["Cached snapshots", "Stale snapshots", "Awaiting PostgreSQL"],
+    [[d.snapshots, d.stale, d.pending]],
+  )) + schedule + panel("Older than 30 days", button,
+    `<div class="pad">Only games that ended before ${esc(date(d.cutoff))} are eligible.
+    Active games and PostgreSQL history are protected. Pending scores and photo cleanup references
+    stay queued until archival succeeds.</div>` +
+    (count < d.stale ? `<div class="pad">Showing the oldest ${count} of ${d.stale} stale games.</div>` : "") + rows) + "</div>";
+}
 async function refresh(manual = false) {
   if (loading && !manual) return;
   const version = ++revision;
@@ -268,7 +301,7 @@ async function refresh(manual = false) {
     page = Number(index) || 0;
   try {
     const db = tab === "database";
-    const d = await api(db ? "database?table=" + kind + "&page=" + page : "overview");
+    const d = await api(tab === "cache" ? "cache" : db ? "database?table=" + kind + "&page=" + page : "overview");
     const g = tab === "games" && id ? d.games.find((v) => v.id === id) : null;
     const detail = g ? await api("games/" + g.id) : null;
     if (version !== revision) return;
@@ -277,10 +310,11 @@ async function refresh(manual = false) {
     for (const a of document.querySelectorAll("nav a"))
       a.toggleAttribute("aria-current", a.hash === "#" + tab);
     $("heading").textContent = g ? "Game details" : titles[tab];
-    $("connection").textContent = db ? "Connected" : "Live";
+    $("connection").textContent = db || tab === "cache" ? "Connected" : "Live";
     $("connection").className = "ok";
+    $("notice").className = "";
     $("notice").textContent = "";
-    const html = db ? database(d, kind, page) : g ? details(g, detail, d.now) : dashboard(d, tab);
+    const html = tab === "cache" ? cache(d) : db ? database(d, kind, page) : g ? details(g, detail, d.now) : dashboard(d, tab);
     if (lastHtml !== html) {
       lastHtml = html;
       const scroll = document.querySelector(".scroll")?.scrollLeft;
@@ -295,6 +329,7 @@ async function refresh(manual = false) {
     } else if (version === revision) {
       $("connection").textContent = "Offline";
       $("connection").className = "";
+      $("notice").className = "";
       $("notice").textContent = e.message;
       lastHtml = "";
       $("content").replaceChildren();
@@ -319,6 +354,7 @@ $("logout").onclick = async () => {
     await api("logout", {});
     gate();
   } catch (e) {
+    $("notice").className = "";
     $("notice").textContent = e.message;
   }
 };
@@ -328,11 +364,13 @@ $("content").onclick = (e) => {
   if (!button) return;
   const { action, id } = button.dataset;
   const description = {
+    clear: "Remove the listed game snapshots from Valkey? Pending archives will still retry. Active games and PostgreSQL history will stay unchanged.",
     disconnect:
       "Close this connection. A paired phone can reconnect within 60 seconds. Disconnecting a waiting host closes its session.",
     end: "Close this session for both phones. They will have to pair again.",
   };
-  pendingPath = action === "end" ? "games/" + id + "/end" : "clients/" + id + "/disconnect";
+  pendingBody = action === "clear" ? { preview: id } : {};
+  pendingPath = action === "clear" ? "cache/clear" : action === "end" ? "games/" + id + "/end" : "clients/" + id + "/disconnect";
   $("question").textContent = button.textContent + "?";
   $("description").textContent = description[action];
   $("proceed").textContent = button.textContent;
@@ -345,11 +383,16 @@ $("confirmation").onsubmit = async (e) => {
 
   $("proceed").disabled = true;
   try {
-    await api(pendingPath, {});
+    const result = await api(pendingPath, pendingBody);
     dialog.close();
     await refresh(true);
+    if (result && location.hash === "#cache" && !$("notice").textContent) {
+      $("notice").className = "success";
+      $("notice").textContent = `Cleared ${result.cleared} stale game ${result.cleared === 1 ? "snapshot" : "snapshots"}.`;
+    }
   } catch (e) {
     dialog.close();
+    $("notice").className = "";
     $("notice").textContent = e.message;
   }
 };
@@ -362,6 +405,7 @@ setInterval(() => {
     !document.hidden &&
     !dialog.open &&
     $("gate").hidden &&
+    !location.hash.startsWith("#cache") &&
     !location.hash.startsWith("#database")
   )
     refresh();

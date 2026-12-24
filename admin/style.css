@@ -247,6 +247,7 @@ code {
 }
 .paused,
 .reconnecting,
+.stale,
 .approval {
   background: #fff4da;
   color: #925509;
@@ -430,5 +431,39 @@ dd {
   }
   button {
     padding: 8px 10px;
+  }
+}
+#notice.success {
+  color: #087653;
+}
+.cache-view th:last-child {
+  text-align: right;
+}
+.cache-view .section + .pad {
+  padding-top: 0;
+  line-height: 1.5;
+}
+@media (max-width: 600px) {
+  .cache-view table {
+    white-space: normal;
+  }
+  .cache-view th,
+  .cache-view td {
+    padding: 12px 10px;
+  }
+}
+
+.cache-view dl {
+  grid-template-columns: auto 1fr;
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .cache-view dl {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .cache-view dd {
+    text-align: left;
+    margin: 0 0 8px;
   }
 }

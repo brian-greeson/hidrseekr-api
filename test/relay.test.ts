@@ -927,3 +927,12 @@ test("consent precedes invite use and only the host can open location sharing", 
   retry.send("resume", { sessionId, token });
   await retry.error("invalidResume");
 });
+
+test("cache inspection and cleanup require admin access and a current preview", async () => {
+  expect((await admin(undefined, "cache")).status).toBe(401);
+  expect((await admin({ preview: "old" }, "cache/clear")).status).toBe(401);
+  const cookie = await login();
+  expect(await (await admin(undefined, "cache", cookie)).json()).toEqual({ configured: false });
+  expect((await admin({}, "cache/clear", cookie)).status).toBe(400);
+  expect((await admin({ preview: "old" }, "cache/clear", cookie)).status).toBe(409);
+});
